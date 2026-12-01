@@ -6,8 +6,10 @@ planner, the ``polish`` command and the QA/``fix --review`` checks):
 1. transitions: no side-to-side movement (slide/smooth/wipe) -> cut/crossfade/dissolve only;
    glitch joins only when the theme asks for them;
 2. reading time: a diagram/graph beat stays up ``max(3.5, 0.35 s per legible word + 1)`` s
-   (cap 9 s); the time comes from the next beat (the diagram may stay on during the following
-   phrase), absorbed short neighbours or, at most 1 s, the previous beat;
+   (cap 9 s). A diagram that lacks the time becomes a *run*: it stays fixed in the right panel of
+   consecutive ``split_schematic`` beats (``hold_diagram``) while the left panel changes media on
+   the original beat boundaries (narration timing untouched); only when no neighbour fits does the
+   time come from the next beat, absorbed short neighbours or, at most 1 s, the previous beat;
 3. minimum beat length (2.2 s, 3 s for diagrams): extend from neighbours with slack, else merge;
 4. no repeated asset/near-duplicate in the final ``tail_window`` s versus the previous
    ``repeat_window`` s (replace with a fitting unused asset, else merge the beat);
@@ -32,6 +34,7 @@ DEFAULTS: dict[str, Any] = {
     "read_per_word": 0.35,
     "read_extra": 1.0,
     "read_max": 9.0,
+    "run_min_deficit": 0.8,     # smaller reading deficits are fixed by stretching, not by a run
     "max_prev_take": 1.0,       # seconds a diagram may start before its sentence
     "tail_window": 25.0,
     "repeat_window": 20.0,
@@ -83,7 +86,10 @@ def diagram_words(asset: dict[str, Any] | None) -> int:
 
 
 def read_need(beat: dict[str, Any], assets: dict[str, dict[str, Any]], c: dict[str, Any]) -> float:
-    """Seconds a beat must stay on screen so its diagram can be read (0 = no diagram)."""
+    """Seconds a beat must stay on screen so its diagram can be read (0 = no diagram; a
+    continuation of a diagram run has none: the run leader carries it)."""
+    if beat.get("hold_diagram"):
+        return 0.0
     ids = [beat.get("source_id")] if beat.get("visual_template") in (FS, PUNCH) else []
     if beat.get("visual_template") == SPLIT:
         ids.append(beat.get("overlay_asset"))
@@ -96,11 +102,39 @@ def read_need(beat: dict[str, Any], assets: dict[str, dict[str, Any]], c: dict[s
 
 def floor_of(beat: dict[str, Any], assets: dict[str, dict[str, Any]], c: dict[str, Any]) -> float:
     need = read_need(beat, assets, c)
-    return max(float(c["min_text_beat"]), need) if need else float(c["min_beat"])
+    return max(float(c["min_text_beat"]), need - 0.25) if need else float(c["min_beat"])
 
 
 def _dur(b: dict[str, Any]) -> float:
     return float(b["end_time"]) - float(b["start_time"])
+
+
+def diagram_id(b: dict[str, Any], assets: dict[str, dict[str, Any]]) -> str | None:
+    """The diagram a beat shows (fullscreen/punch source or split overlay), if any."""
+    t = b.get("visual_template")
+    i = b.get("overlay_asset") if t == SPLIT else b.get("source_id") if t in (FS, PUNCH) else None
+    return i if i and (assets.get(i) or {}).get("asset_type") == "schematic" else None
+
+
+def run_span(beats: list[dict[str, Any]], i: int) -> tuple[int, int]:
+    """(leader, last) indexes of the diagram run containing beat ``i`` (a lone beat: (i, i))."""
+    a = i
+    while a > 0 and beats[a].get("hold_diagram"):
+        a -= 1
+    z = i
+    while z + 1 < len(beats) and beats[z + 1].get("hold_diagram"):
+        z += 1
+    return a, z
+
+
+def in_run(beats: list[dict[str, Any]], i: int) -> bool:
+    return bool(beats[i].get("hold_diagram")) or (i + 1 < len(beats) and bool(beats[i + 1].get("hold_diagram")))
+
+
+def shown(beats: list[dict[str, Any]], i: int) -> float:
+    """Seconds the beat's diagram is on screen (the whole run for a run leader)."""
+    a, z = run_span(beats, i)
+    return float(beats[z]["end_time"]) - float(beats[a]["start_time"]) if a == i else _dur(beats[i])
 
 
 def _sync(b: dict[str, Any]) -> None:
@@ -234,37 +268,160 @@ def fix_overlays(beats: list[dict[str, Any]], assets: dict[str, dict[str, Any]],
 
 def _floor(beats: list[dict[str, Any]], i: int, assets: dict[str, dict[str, Any]],
            c: dict[str, Any]) -> float:
-    """Hard floor a beat can be squeezed to (the reading ``need`` is a target, not a floor)."""
-    return float(c["min_text_beat"] if read_need(beats[i], assets, c) else c["min_beat"])
+    """Shortest a beat may be squeezed to: a diagram beat keeps its reading time, except that
+    the beats of a diagram run share it and only need a minimal length."""
+    if in_run(beats, i):
+        return float(c["min_beat"])
+    need = read_need(beats[i], assets, c)
+    return max(float(c["min_text_beat"]), need - 0.25) if need else float(c["min_beat"])
+
+
+def _continues(text: str) -> bool:
+    """True when the narration of the previous beat ends mid-sentence."""
+    t = text.strip()
+    return bool(t) and t[-1] not in ".?!"
+
+
+def has_left(assets: dict[str, dict[str, Any]], b: dict[str, Any]) -> bool:
+    """The beat already has a photo/clip that can be the left panel of a split."""
+    return b.get("visual_template") in (FS, PUNCH, SPLIT) \
+        and (assets.get(b.get("source_id") or "") or {}).get("asset_type") in ("clip", "image")
+
+
+def _pick_left(beats: list[dict[str, Any]], i: int, assets: dict[str, dict[str, Any]],
+               words: list[dict[str, Any]], c: dict[str, Any], taken: set[str]
+               ) -> tuple[str, float | None, float | None] | None:
+    """Left-panel media for a diagram-run beat: a clip/image that fits the narration (term
+    overlap), not used near this beat and not already taken by the run; unused assets first."""
+    from src.semantic_planner import apply_clip_hints, sidecar_clip_hints
+
+    b = beats[i]
+    win = float(c["repeat_window"])
+    near = {family(x) for j, o in enumerate(beats) if j != i and o["end_time"] > b["start_time"] - win
+            and o["start_time"] < b["end_time"] + win for x in asset_ids(o)} | taken
+    used = {family(x) for o in beats for x in asset_ids(o)}
+    generic = frozenset(c["generic_terms"])
+    heard = terms(speech(words, b, pad=0.4), generic)
+    length = _dur(b) + 0.3
+    best: tuple[tuple[int, int], str] | None = None
+    for aid, a in assets.items():
+        if a.get("asset_type") not in ("clip", "image") or family(aid) in near:
+            continue
+        if a.get("burned_text") and not a.get("crop_box"):
+            continue
+        if a["asset_type"] == "clip" and float(a.get("duration") or 9) < length + 0.5:
+            continue
+        key = (len(terms(_desc(a) + " " + aid.replace("_", " "), generic) & heard),
+               int(family(aid) not in used))
+        if best is None or key > best[0]:
+            best = (key, aid)
+    if best is None:
+        return None
+    aid = best[1]
+    if assets[aid]["asset_type"] == "clip":
+        st, en = apply_clip_hints(0.0, length, assets[aid].get("duration"), sidecar_clip_hints(assets[aid]))
+        return aid, st, en
+    return aid, None, None
+
+
+def fix_runs(beats: list[dict[str, Any]], assets: dict[str, dict[str, Any]],
+             words: list[dict[str, Any]], c: dict[str, Any], rep: Report) -> None:
+    """A diagram that lacks reading time keeps its right panel through the following short
+    beats about the same subject (and through immediate repeats of the same diagram), while
+    the left panel keeps changing media on the original boundaries."""
+    i = 0
+    while i < len(beats):
+        b = beats[i]
+        d = diagram_id(b, assets)
+        if not d or b.get("hold_diagram"):
+            i += 1
+            continue
+        _, z = run_span(beats, i)
+        need = read_need(b, assets, c)
+        total = shown(beats, i)
+        subject = terms(_desc(assets.get(d)) + " " + speech(words, b), frozenset(c["generic_terms"]))
+        take: list[int] = []
+        zz = z
+        while zz + 1 < len(beats):
+            nb = beats[zz + 1]
+            same = diagram_id(nb, assets) == d
+            fits = (not same and total < need - float(c["run_min_deficit"]) and len(take) < 3 and (has_left(assets, nb) and nb.get("visual_template") != SPLIT)
+                    and not read_need(nb, assets, c) and _dur(nb) <= 5.0
+                    and (_continues(speech(words, beats[zz])) or
+                         terms(speech(words, nb, pad=0.4), frozenset(c["generic_terms"])) & subject))
+            if not (same or fits):
+                break
+            take.append(zz + 1)
+            total += _dur(nb)
+            zz += 1
+        if not take:
+            i = z + 1
+            continue
+        taken = {family(x) for k in range(i, z + 1) for x in asset_ids(beats[k])}
+        picks: dict[int, tuple[str, float | None, float | None]] = {}
+        need_pick = [k for k in [i, *take] if not has_left(assets, beats[k])]
+        ok = True
+        for k in need_pick:
+            pk = _pick_left(beats, k, assets, words, c, taken)
+            if pk is None:
+                ok = False
+                break
+            picks[k] = pk
+            taken.add(family(pk[0]))
+        if not ok:
+            i = z + 1
+            continue
+        for k in [i, *take]:
+            o = beats[k]
+            o.setdefault("overlay_asset", None)
+            if k in picks:
+                o.update(source_id=picks[k][0], media_start=picks[k][1], media_end=picks[k][2])
+            o.update(visual_template=SPLIT, overlay_asset=d, overlay_start=None, highlights=None,
+                     emphasis=False, media_path=None, stock_asset_id=None, cutout_path=None,
+                     badge_path=None, primary_source="local")
+            if k in picks:
+                o["crop_region"] = None
+            if k != i:
+                o.update(hold_diagram=True, transition="none", transition_duration=None,
+                         callout_text=None)
+        left = ", ".join(f"{beats[k]['id']}:{beats[k]['source_id']}" for k in [i, *take])
+        rep.add(b["id"], "run", f"diagram {d} fixed in the right panel for beats "
+                                f"{[beats[k]['id'] for k in [i, *take]]} ({total:.1f}s, needs "
+                                f"{need:.1f}s); left media {left}")
+        i = zz + 1
 
 
 def fix_reading(beats: list[dict[str, Any]], assets: dict[str, dict[str, Any]],
                 words: list[dict[str, Any]], c: dict[str, Any], rep: Report) -> None:
     i = 0
     while i < len(beats):
+        if beats[i].get("hold_diagram"):
+            i += 1
+            continue
+        z = run_span(beats, i)[1]   # a diagram run is extended as a unit
         need = read_need(beats[i], assets, c)
-        deficit = need - _dur(beats[i])
+        deficit = need - shown(beats, i)
         if need and deficit > 0.05:
-            start_dur = _dur(beats[i])
+            start_dur = shown(beats, i)
             # 1) the following phrase: shrink the next beat down to its floor, absorbing it
             #    whole when it is already shorter than a minimal beat
-            while deficit > 0.05 and i + 1 < len(beats):
-                j = i + 1
+            while deficit > 0.05 and z + 1 < len(beats):
+                j = z + 1
                 nxt_dur, nxt_floor = _dur(beats[j]), _floor(beats, j, assets, c)
                 if read_need(beats[j], assets, c) == 0 and nxt_dur < float(c["min_beat"]):
-                    gone = _absorb(beats, j, i)
+                    gone = _absorb(beats, j, z)
                     rep.add(gone["id"], "merge", f"short beat absorbed by diagram beat {beats[i]['id']}")
-                    deficit = need - _dur(beats[i])
+                    deficit = need - shown(beats, i)
                     continue
                 if read_need(beats[j], assets, c):  # never rob another diagram of its time
                     nxt_floor = max(nxt_floor, min(_dur(beats[j]), read_need(beats[j], assets, c)))
                 avail = nxt_dur - nxt_floor
                 if avail <= 0.05:
                     break
-                t = beats[i]["end_time"] + min(avail, deficit)
-                t = _snap(words, t, beats[i]["end_time"], beats[j]["end_time"] - nxt_floor)
-                _move(beats, i, t)
-                deficit = need - _dur(beats[i])
+                t = beats[z]["end_time"] + min(avail, deficit)
+                t = _snap(words, t, beats[z]["end_time"], beats[j]["end_time"] - nxt_floor)
+                _move(beats, z, t)
+                deficit = need - shown(beats, i)
                 break
             # 2) at most max_prev_take s from the previous beat
             if deficit > 0.05 and i > 0:
@@ -277,12 +434,12 @@ def fix_reading(beats: list[dict[str, Any]], assets: dict[str, dict[str, Any]],
                     t = _snap(words, t, beats[i - 1]["start_time"] + pf,
                               beats[i]["start_time"], up=False)
                     _move(beats, i - 1, t)
-            gained = _dur(beats[i]) - start_dur
+            gained = shown(beats, i) - start_dur
             if gained > 0.05:
                 rep.add(beats[i]["id"], "read",
-                        f"diagram on screen {start_dur:.1f}s -> {_dur(beats[i]):.1f}s "
+                        f"diagram on screen {start_dur:.1f}s -> {shown(beats, i):.1f}s "
                         f"(needs {need:.1f}s)")
-        i += 1
+        i = run_span(beats, i)[1] + 1
 
 
 # --------------------------------------------------------------------------- 3. minimum length
@@ -349,7 +506,8 @@ def _horizon(beats: list[dict[str, Any]], c: dict[str, Any]) -> float:
 
 
 def _conflicts(beats: list[dict[str, Any]], i: int, horizon: float) -> set[str]:
-    fams = {family(a): a for a in asset_ids(beats[i])}
+    held = beats[i].get("overlay_asset") if beats[i].get("hold_diagram") else None
+    fams = {family(a): a for a in asset_ids(beats[i]) if a != held}
     out: set[str] = set()
     for j in range(i):
         if beats[j]["end_time"] > horizon:
@@ -441,6 +599,10 @@ def polish_beats(beats: list[dict[str, Any]], assets: dict[str, dict[str, Any]],
     rep.before = stats(out, assets, c)
     fix_transitions(out, rep, glitch)
     fix_overlays(out, assets, words, c, rep)
+    fix_runs(out, assets, words, c, rep)
+    fix_reading(out, assets, words, c, rep)
+    # what stretching could not give (neighbours at their floor): hold the diagram instead
+    fix_runs(out, assets, words, {**c, "run_min_deficit": 0.3}, rep)
     fix_reading(out, assets, words, c, rep)
     fix_short(out, assets, words, c, rep)
     fix_tail_repeats(out, assets, words, c, rep)
@@ -458,8 +620,8 @@ def stats(beats: list[dict[str, Any]], assets: dict[str, dict[str, Any]], c: dic
         t = b.get("transition") or "auto"
         tr[t] = tr.get(t, 0) + 1
     return {"beats": len(beats), "transitions": tr,
-            "diagrams": {b["id"]: [round(_dur(b), 1), round(read_need(b, assets, c), 1)]
-                         for b in beats if read_need(b, assets, c)}}
+            "diagrams": {b["id"]: [round(shown(beats, i), 1), round(read_need(b, assets, c), 1)]
+                         for i, b in enumerate(beats) if read_need(b, assets, c)}}
 
 
 def audit(beats: list[dict[str, Any]], assets: dict[str, dict[str, Any]],
@@ -470,11 +632,12 @@ def audit(beats: list[dict[str, Any]], assets: dict[str, dict[str, Any]],
     out: list[tuple[int, str, str]] = []
     total = beats[-1]["end_time"] if beats else 0.0
     for i, b in enumerate(beats):
-        d, fl, need = _dur(b), floor_of(b, assets, c), read_need(b, assets, c)
+        d, need = shown(beats, i), read_need(b, assets, c)
+        fl = float(c["min_beat"]) if in_run(beats, i) else floor_of(b, assets, c)
         if need and d < need - 0.3:
             out.append((b["id"], "read_time", f"diagram on screen {d:.1f}s, needs ~{need:.1f}s to read"))
-        elif d < fl - 0.05:
-            out.append((b["id"], "short_beat", f"beat of {d:.1f}s (minimum {fl:.1f}s)"))
+        elif _dur(b) < fl - 0.05:
+            out.append((b["id"], "short_beat", f"beat of {_dur(b):.1f}s (minimum {fl:.1f}s)"))
         t = b.get("transition")
         if t in MOTION or (t in GLITCH and not glitch):
             out.append((b["id"], "motion_transition", f"'{t}' moves the picture sideways; use cut/fade"))

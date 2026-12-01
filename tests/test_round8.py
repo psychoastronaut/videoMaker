@@ -40,7 +40,7 @@ def test_entity_detection_names_places_and_machines() -> None:
 
 
 def test_entity_detection_ignores_acronyms_brands_and_sentence_starts() -> None:
-    for text in ["The PID loop for LiPo batteries", "Welcome to Psycho Astronaut today",
+    for text in ["The PID loop for LiPo batteries", "Welcome to Your Channel today",
                  "Another shelf stores cables", "Every servo gets a signal",
                  "Thanks for watching"]:
         assert ent(text) is None, text

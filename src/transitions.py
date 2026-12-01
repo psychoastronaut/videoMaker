@@ -21,7 +21,7 @@ XFADE: dict[str, str] = {
     "smoothleft": "smoothleft",
     "slideleft": "slideleft",
     "wipeleft": "wipeleft",
-    # glitch family (psycho_terminal): pixelate / slice / horizontal-blur joins
+    # glitch family (terminal theme): pixelate / slice / horizontal-blur joins
     "glitch": "pixelize",
     "glitchslice": "hlslice",
     "glitchblur": "hblur",

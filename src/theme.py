@@ -1,8 +1,10 @@
 """Visual themes: palette, fonts and drawing helpers.
 
-``theme: psycho_terminal`` mirrors the psychoastronaut.xyz look (near-black navy, phosphor-green
-neon with glow, cyan accents, magenta buttons, monospace/pixel CRT fonts).  ``theme: classic``
-keeps the original blue look.  Colours were sampled from the website screenshot.
+``theme: terminal`` is a near-black, phosphor-neon look with glow, secondary/accent highlights and
+monospace/pixel CRT fonts (``psycho_terminal`` is accepted as a legacy alias).  ``theme: classic``
+keeps the original blue look.  The palette, fonts and boot-card texts come from the active brand
+profile (``src/brand.py``, ``brands/*.yaml``); the constants below are overwritten by
+``apply_brand`` and only hold the neutral defaults.
 
 Fonts (SIL OFL 1.1, files + licences in ``assets/fonts``): Share Tech Mono (text, legible at
 small sizes) and VT323 (display / ASCII logo).  Fallback: DejaVu Sans Mono.
@@ -17,7 +19,8 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-TERMINAL = "psycho_terminal"
+TERMINAL = "terminal"
+LEGACY_TERMINAL = "psycho_terminal"   # old configs
 CLASSIC = "classic"
 THEMES = (CLASSIC, TERMINAL)
 
@@ -29,24 +32,25 @@ FONT_FALLBACK = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
 
 RGB = tuple[int, int, int]
 
-# --- sampled from psychoastronaut.xyz ---------------------------------------------------------
-BG: RGB = (0, 3, 8)
-PANEL: RGB = (2, 10, 14)
-GRID: RGB = (5, 20, 17)
-SCRIM: tuple[int, int, int, int] = (1, 6, 9, 238)
-GREEN: RGB = (0, 255, 65)        # neon text
-GREEN_MID: RGB = (0, 170, 43)    # logo / status text
-GREEN_DIM: RGB = (0, 139, 36)    # rules
-RULE: RGB = (0, 53, 19)
-CYAN: RGB = (0, 255, 249)
-MAGENTA: RGB = (255, 0, 255)
+# --- palette (neutral defaults; overwritten from the brand profile by apply_brand) ------------
+# Names are historical: GREEN = brand primary, CYAN = secondary, MAGENTA = accent, RED = danger.
+BG: RGB = (6, 10, 16)
+PANEL: RGB = (8, 16, 22)
+GRID: RGB = (12, 28, 30)
+SCRIM: tuple[int, int, int, int] = (6, 12, 16, 238)
+GREEN: RGB = (0, 220, 130)       # neon text
+GREEN_MID: RGB = (0, 147, 87)    # logo / status text
+GREEN_DIM: RGB = (0, 120, 71)    # rules
+RULE: RGB = (0, 46, 27)
+CYAN: RGB = (80, 200, 255)
+MAGENTA: RGB = (255, 170, 0)
 YELLOW: RGB = (232, 255, 40)     # hype: amber -> neon yellow
-RED: RGB = (255, 98, 130)         # fail: red/magenta
+RED: RGB = (255, 105, 130)         # fail: red/magenta
 MINT: RGB = (214, 255, 228)      # label text
 
 STYLE_ACCENTS: dict[str, RGB] = {
     "normal": GREEN,
-    "deadpan": (0, 190, 60),
+    "deadpan": (0, 190, 110),
     "hype": YELLOW,
     "technical": CYAN,
     "fail": RED,
@@ -67,6 +71,8 @@ def active() -> str:
     """Theme name from the active config (``theme:``; missing = classic)."""
     from src.common import load_config
 
+    _sync_brand()
+
     override = os.environ.get("VIDEOMAKER_CONFIG")
     try:
         key = override or "default"
@@ -81,7 +87,10 @@ def active() -> str:
 
 
 def normalize(name: Any) -> str:
+    _sync_brand()
     n = str(name or CLASSIC).strip().lower()
+    if n == LEGACY_TERMINAL:
+        n = TERMINAL
     return n if n in THEMES else CLASSIC
 
 
@@ -106,6 +115,90 @@ def accent(style: str, theme: str | None = None) -> RGB:
 
 def tag_for(style: str) -> str:
     return STYLE_TAGS.get(style, "SECTOR")
+
+
+# --------------------------------------------------------------------------- brand
+
+
+_brand_key: Any = None
+
+
+def _scale(c: RGB, f: float) -> RGB:
+    return (round(c[0] * f), round(c[1] * f), round(c[2] * f))
+
+
+def _mix(a: RGB, b: RGB, t: float) -> RGB:
+    return (round(a[0] + (b[0] - a[0]) * t), round(a[1] + (b[1] - a[1]) * t),
+            round(a[2] + (b[2] - a[2]) * t))
+
+
+def apply_brand(b: dict[str, Any]) -> None:
+    """Overwrite the palette, fonts and boot-card texts with the brand profile ``b``."""
+    global BG, PANEL, GRID, SCRIM, GREEN, GREEN_MID, GREEN_DIM, RULE, CYAN, MAGENTA, RED, MINT
+    global STYLE_ACCENTS, FONT_TEXT, FONT_DISPLAY, LOGO_WORD
+    global INTRO_SUB, INTRO_STATUS, OUTRO_L1, OUTRO_L2, OUTRO_L3, OUTRO_BUTTON
+    from src import brand as brandmod
+
+    c = b.get("colors", {}) or {}
+
+    def col(key: str, default: RGB) -> RGB:
+        return brandmod.to_rgb(c[key], default) if c.get(key) is not None else default
+
+    bgc = col("bg", BG)
+    prim = col("primary", GREEN)
+    BG = bgc
+    GREEN = prim
+    CYAN = col("secondary", CYAN)
+    MAGENTA = col("accent", MAGENTA)
+    RED = col("danger", RED)
+    GREEN_MID = col("primary_mid", _scale(prim, 0.667))
+    GREEN_DIM = col("primary_dim", _scale(prim, 0.545))
+    RULE = col("rule", _mix(bgc, prim, 0.2))
+    PANEL = col("panel", _mix(bgc, prim, 0.05))
+    GRID = col("grid", _mix(bgc, prim, 0.07))
+    MINT = col("label", _mix(prim, (255, 255, 255), 0.82))
+    SCRIM = (*_mix(bgc, (0, 0, 0), 0.0), 238)
+    STYLE_ACCENTS = {"normal": GREEN, "deadpan": _scale(prim, 0.85), "hype": YELLOW,
+                     "technical": CYAN, "fail": RED}
+    fonts = b.get("fonts", {}) or {}
+    FONT_TEXT = _font_path(fonts.get("text"), FONT_DIR / "ShareTechMono-Regular.ttf")
+    FONT_DISPLAY = _font_path(fonts.get("display"), FONT_DIR / "VT323-Regular.ttf")
+    LOGO_WORD = brandmod.logo_word(b)
+    boot = b.get("boot", {}) or {}
+    intro, outro = boot.get("intro", {}) or {}, boot.get("outro", {}) or {}
+    INTRO_SUB = str(intro.get("subtitle") or INTRO_SUB)
+    INTRO_STATUS = str(intro.get("status") or INTRO_STATUS)
+    OUTRO_L1 = str(outro.get("line1") or OUTRO_L1)
+    OUTRO_L2 = str(outro.get("line2") or OUTRO_L2)
+    OUTRO_L3 = brandmod.outro_line3(b) or "// EOF"
+    OUTRO_BUTTON = str(outro.get("button") or "")
+    font.cache_clear()
+    _bg_cached.cache_clear()
+    _logo_cached.cache_clear()
+
+
+def _font_path(value: Any, default: Path) -> Path:
+    if value:
+        p = Path(str(value)).expanduser()
+        p = p if p.is_absolute() else ROOT / p
+        if p.is_file():
+            return p
+    return default
+
+
+def _sync_brand() -> None:
+    """Apply the brand selected by the active config (cheap: cached by profile mtimes)."""
+    global _brand_key
+    from src import brand as brandmod
+
+    try:
+        b = brandmod.active()
+    except (OSError, ValueError):
+        return
+    key = (b.get("_ref"), b.get("_path"), id(b))
+    if key != _brand_key:
+        _brand_key = key
+        apply_brand(b)
 
 
 # --------------------------------------------------------------------------- contrast
@@ -265,26 +358,60 @@ def grid_background(width: int, height: int, step: int = 40, strength: float = 1
 # --------------------------------------------------------------------------- ASCII logo
 
 _GLYPHS = {
-    "P": ["XXXX.", "X...X", "X...X", "XXXX.", "X....", "X....", "X...."],
-    "S": [".XXXX", "X....", "X....", ".XXX.", "....X", "....X", "XXXX."],
-    "Y": ["X...X", "X...X", ".X.X.", "..X..", "..X..", "..X..", "..X.."],
+    "A": [".XXX.", "X...X", "X...X", "XXXXX", "X...X", "X...X", "X...X"],
+    "B": ["XXXX.", "X...X", "X...X", "XXXX.", "X...X", "X...X", "XXXX."],
     "C": [".XXXX", "X....", "X....", "X....", "X....", "X....", ".XXXX"],
+    "D": ["XXXX.", "X...X", "X...X", "X...X", "X...X", "X...X", "XXXX."],
+    "E": ["XXXXX", "X....", "X....", "XXXX.", "X....", "X....", "XXXXX"],
+    "F": ["XXXXX", "X....", "X....", "XXXX.", "X....", "X....", "X...."],
+    "G": [".XXXX", "X....", "X....", "X..XX", "X...X", "X...X", ".XXXX"],
     "H": ["X...X", "X...X", "X...X", "XXXXX", "X...X", "X...X", "X...X"],
+    "I": ["XXXXX", "..X..", "..X..", "..X..", "..X..", "..X..", "XXXXX"],
+    "J": ["..XXX", "...X.", "...X.", "...X.", "...X.", "X..X.", ".XX.."],
+    "K": ["X...X", "X..X.", "X.X..", "XX...", "X.X..", "X..X.", "X...X"],
+    "L": ["X....", "X....", "X....", "X....", "X....", "X....", "XXXXX"],
+    "M": ["X...X", "XX.XX", "X.X.X", "X.X.X", "X...X", "X...X", "X...X"],
+    "N": ["X...X", "XX..X", "X.X.X", "X..XX", "X...X", "X...X", "X...X"],
+    "O": [".XXX.", "X...X", "X...X", "X...X", "X...X", "X...X", ".XXX."],
+    "P": ["XXXX.", "X...X", "X...X", "XXXX.", "X....", "X....", "X...."],
+    "Q": [".XXX.", "X...X", "X...X", "X...X", "X.X.X", "X..X.", ".XX.X"],
+    "R": ["XXXX.", "X...X", "X...X", "XXXX.", "X.X..", "X..X.", "X...X"],
+    "S": [".XXXX", "X....", "X....", ".XXX.", "....X", "....X", "XXXX."],
+    "T": ["XXXXX", "..X..", "..X..", "..X..", "..X..", "..X..", "..X.."],
+    "U": ["X...X", "X...X", "X...X", "X...X", "X...X", "X...X", ".XXX."],
+    "V": ["X...X", "X...X", "X...X", "X...X", "X...X", ".X.X.", "..X.."],
+    "W": ["X...X", "X...X", "X...X", "X.X.X", "X.X.X", "XX.XX", "X...X"],
+    "X": ["X...X", "X...X", ".X.X.", "..X..", ".X.X.", "X...X", "X...X"],
+    "Y": ["X...X", "X...X", ".X.X.", "..X..", "..X..", "..X..", "..X.."],
+    "Z": ["XXXXX", "....X", "...X.", "..X..", ".X...", "X....", "XXXXX"],
     "0": [".XXX.", "X...X", "X..XX", "X.X.X", "XX..X", "X...X", ".XXX."],
+    "1": ["..X..", ".XX..", "..X..", "..X..", "..X..", "..X..", ".XXX."],
+    "2": [".XXX.", "X...X", "....X", "...X.", "..X..", ".X...", "XXXXX"],
+    "3": ["XXXX.", "....X", "....X", ".XXX.", "....X", "....X", "XXXX."],
+    "4": ["...X.", "..XX.", ".X.X.", "X..X.", "XXXXX", "...X.", "...X."],
+    "5": ["XXXXX", "X....", "XXXX.", "....X", "....X", "X...X", ".XXX."],
+    "6": [".XXX.", "X....", "X....", "XXXX.", "X...X", "X...X", ".XXX."],
+    "7": ["XXXXX", "....X", "...X.", "..X..", ".X...", ".X...", ".X..."],
+    "8": [".XXX.", "X...X", "X...X", ".XXX.", "X...X", "X...X", ".XXX."],
+    "9": [".XXX.", "X...X", "X...X", ".XXXX", "....X", "....X", ".XXX."],
+    " ": [".....", ".....", ".....", ".....", ".....", ".....", "....."],
 }
+LOGO_WORD = "LOGO"
 
 
-def logo_cells(word: str = "PSYCH0") -> list[tuple[int, int]]:
+def logo_cells(word: str | None = None) -> list[tuple[int, int]]:
+    word = word or LOGO_WORD
     cells, ox = [], 0
     for ch in word:
-        for r, row in enumerate(_GLYPHS[ch]):
+        for r, row in enumerate(_GLYPHS.get(ch, _GLYPHS[" "])):
             cells += [(ox + c, r) for c, v in enumerate(row) if v == "X"]
         ox += 6
     return cells
 
 
-def logo_image(cell: int = 22, word: str = "PSYCH0") -> Image.Image:
-    """Big blocky pixel logo with the website's double-layer green and a soft glow."""
+def logo_image(cell: int = 22, word: str | None = None) -> Image.Image:
+    """Big blocky pixel logo with a double-layer primary colour and a soft glow."""
+    word = word or LOGO_WORD
     cols, rows = len(word) * 6 - 1, 7
     pad = cell * 2
     w, h = cols * cell + 2 * pad, rows * cell + 2 * pad
@@ -315,10 +442,11 @@ INTRO_T = {"logo": (0.10, 0.60), "sub": (0.55, 45.0), "rule": 1.20, "status": (1
 OUTRO_T = {"l1": (0.15, 30.0), "l2": (0.65, 70.0), "rule": 0.95, "l3": (1.00, 45.0),
            "github": 1.70}
 INTRO_STATUS = "[OK] CONNECTION ESTABLISHED   |   [OK] SIGNAL LOCKED   |   [SECTOR] CYBERSPACE"
-INTRO_SUB = "ASTRONA4UT // SYSTEM ONLINE"
+INTRO_SUB = "SYSTEM ONLINE"
 OUTRO_L1 = "> END OF TRANSMISSION"
 OUTRO_L2 = "[OK] SIGNAL RELEASED  |  [OK] SEE YOU IN THE NEXT SECTOR"
-OUTRO_L3 = "// EOF // psychoastronaut.xyz"
+OUTRO_L3 = "// EOF"
+OUTRO_BUTTON = ">_ SUBSCRIBE"
 
 INTRO_LINES = ["[OK] CONNECTION ESTABLISHED", "[OK] SIGNAL LOCKED", "[SECTOR] CYBERSPACE"]
 
@@ -352,13 +480,14 @@ def boot_frame(kind: str, t: float, width: int = 1920, height: int = 1080,
                duration: float | None = None, fade_in: float = 0.0, fade_out: float = 0.0
                ) -> Image.Image:
     """One frame of the intro (``kind='intro'``) or outro boot card at time ``t`` seconds."""
+    _sync_brand()
     k = width / 1920
     img = _bg_cached(width, height).copy().convert("RGBA")
     d = ImageDraw.Draw(img)
     cx = width // 2
     rule_c = RULE + (255,)
     if kind == "intro":
-        logo = _logo_cached(max(round(22 * k), 8))
+        logo = _logo_cached(max(min(round(22 * k), int(width * 0.84 / (len(LOGO_WORD) * 6 + 3))), 6))
         # logo reveals row by row from 0.15 s to 0.85 s, with a one-frame RGB jitter early on
         l0, l1 = INTRO_T["logo"]
         frac = min(max((t - l0) / (l1 - l0), 0.0), 1.0)
@@ -418,9 +547,9 @@ def boot_frame(kind: str, t: float, width: int = 1920, height: int = 1080,
             efnt = font(round(32 * k))
             layer = glow_text(l3, efnt, GREEN_MID, 2, glow=4)
             _paste_center(img, layer, int(height * 0.62) + round(54 * k))
-        if t > OUTRO_T["github"]:
+        if t > OUTRO_T["github"] and OUTRO_BUTTON:
             bfnt = font(round(30 * k))
-            label = ">_ GITHUB"
+            label = OUTRO_BUTTON
             tw = text_width(label, bfnt, 2)
             box = glow_box((tw + round(56 * k), round(56 * k)), MAGENTA, width=2, glow=8,
                            fill=(18, 0, 18, 235))
@@ -476,6 +605,7 @@ def _logo_cached(cell: int) -> Image.Image:
 def write_boot_frames(kind: str, out_dir: Path, fps: int, seconds: float, width: int,
                       height: int, fade_in: float = 0.0, fade_out: float = 0.0) -> int:
     """Writes ``f%04d.png`` for the whole card; returns the frame count."""
+    _sync_brand()
     out_dir.mkdir(parents=True, exist_ok=True)
     n = round(seconds * fps)
     for i in range(n):

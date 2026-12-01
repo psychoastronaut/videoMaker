@@ -1,5 +1,7 @@
 """Synthesized, licence-free sound design for the boot intro/outro (numpy only, no downloads).
 
+Texts come from the active brand profile (``sounds.enabled: false`` = silence).
+
 Intro: CRT power-on thunk + fading hum, soft key ticks while lines type, a rising lock chirp when
 ``SYSTEM ONLINE`` completes and a short glitch burst into the first beat.  Outro: ticks while the
 lines type and a descending power-down tone.  Peaks stay around -12 dBFS (well under the voice).
@@ -79,9 +81,14 @@ def _typing_ticks(buf, sr, rng, text: str, start: float, cps: float, every: int 
 
 def render(intro: float, body: float, outro: float, sr: int = 48000, seed: int = 7) -> np.ndarray:
     """Mono track of ``intro + body + outro`` seconds; silence over the voiceover."""
+    from src import brand
+
+    theme._sync_brand()
     rng = np.random.default_rng(seed)
     total = intro + body + outro
     buf = np.zeros(round(total * sr))
+    if not (brand.active().get("sounds", {}) or {}).get("enabled", True):
+        return buf  # brand profile turned the boot sounds off: silent track
     it, ot = theme.INTRO_T, theme.OUTRO_T
     # intro
     _add(buf, hum(sr, intro - 0.15), 0.0, sr, 0.10)

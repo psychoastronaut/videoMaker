@@ -1,13 +1,28 @@
-# Visual theme: psycho_terminal = psychoastronaut.xyz look (near-black navy, phosphor-green neon,
-# cyan/magenta accents, monospace pixel font, terminal tags); classic = original blue look.
+# Brand profile (brands/<name>.yaml or a path; env VIDEOMAKER_BRAND wins): channel name, links,
+# palette, boot-card texts, thumbnail tag, title style. See brands/README.md.
+brand:
+  profile: default
+
+# Visual theme: terminal = near-black, phosphor neon, monospace pixel font, terminal tags, colours
+# from the brand profile (legacy alias: psycho_terminal); classic = original blue look.
 # Fonts: assets/fonts (Share Tech Mono + VT323, SIL OFL 1.1; licences alongside).
-theme: psycho_terminal
+theme: terminal
 
 pipeline:
   resolution:
     width: 1920
     height: 1080
   fps: 30
+
+motion_graphics:
+  # Animated title cards for stock beats with no usable media, rendered with ManimGX
+  # (`pip install -e '.[manim]'`, Python >= 3.13). auto = use it when installed; false = always
+  # keep the static Pillow card. A render failure also falls back to the static card.
+  enabled: auto
+  title_cards: true
+  timeout: 240              # seconds per card
+  crf: 20
+  preset: veryfast
   video_codec: "h264_nvenc"   # falls back to libx264 automatically if NVENC is unusable
   audio_codec: "aac"
   preset: "p4"                # NVENC preset (p1..p7)
@@ -392,3 +407,79 @@ upscale:                          # local AI upscaling of small photos (optional
   blend: 0.7                      # 1.0 = pure AI; lower mixes in a plain Lanczos resize (gentler)
   schematics: false               # also upscale raw/schematics diagrams
   flat_graphics: false            # also upscale flat-colour graphics / logos
+
+# Stage 7 "package": thumbnails + titles + description (runs at the end of `run` and `render`).
+package:
+  enabled: true
+  thumbs: 3                 # 1-6 variants; YouTube "Test & compare" accepts up to 3
+  titles: 8                 # candidates kept
+  llm: true                 # false = rules only
+  siglip: true              # use SigLIP to rank thumbnail images (falls back to heuristics)
+  chapter_min_seconds: 10
+
+# Quality validation (src/validate/, docs/QUALITY.md): `validate <ep>` and the closed build loop `build <ep>`.
+validate:
+  enabled: true             # run after `run`/`render`
+  loop: true                # build loop: render -> validate -> auto-fix -> re-render (see docs/USAGE.md)
+  max_iterations: 3
+  strict: false
+  # technical
+  expect_fps: 30
+  expect_audio_hz: 48000
+  duration_tol: 0.15              # s, final file vs expected
+  av_drift_max: 0.12              # s, audio stream vs video stream length
+  bitrate_kbps: [1500, 25000]
+  size_mb_max: 900
+  black_max: 0.5                  # s of black in the middle of the video
+  freeze_max: 4.0                 # s still picture (diagrams exempt)
+  flash_frames: 1                 # 1-frame flash/glitch
+  # cut rate (cuts per minute) by theme; "default" is the fallback
+  pace_profile:
+    default: {min: 4, max: 30}
+    terminal: {min: 4, max: 30}
+  # audio
+  lufs_tol: 2.0
+  lra_max: 11.0
+  true_peak_max: -1.0
+  clip_runs_max: 0
+  short_term_span: [-6.0, 4.0]    # dB around the target for the 95th percentile of short-term loudness
+  silence_max: 2.5                # s of silence mid-video
+  noise_floor_max_db: -35.0       # floor relative to the voice (p90)
+  hum_prominence_db: 12.0
+  radio_band_loss_db: 4.5         # clean voice vs original, per band (200-4000 Hz), level matched
+  music_vs_voice_max_db: -16.0    # warn above; error above -10
+  pump_swings_per_min: 8.0
+  lead_rms_min_db: -55.0
+  # script vs voice
+  wer_warn: 0.12
+  wer_error: 0.30
+  retake_ngram: 4
+  retake_window: 25.0
+  pause_mid: 1.0                  # s inside a sentence
+  pause_end: 2.5                  # s after a sentence
+  # editing
+  repeat_window: 12.0
+  template_max_share: 0.6
+  template_run_max: 4
+  template_min_distinct: 3
+  callout_words: [2, 5]
+  coverage_tol: 0.05
+  # visual
+  frame_samples: 40
+  contrast_min: 4.5
+  letterbox_frac: 0.06
+  upscale_warn: 2.0
+  upscale_error: 3.5
+  fallback_share_max: 0.15
+  dup_hash_dist: 4
+  # content
+  siglip_warn: 0.06
+  siglip_weakest: 5
+  # package
+  title_max: 60
+  chapters_min: 3
+  chapter_min_seconds: 10
+  thumb_max_bytes: 2000000
+  thumb_contrast_min: 110
+  thumb_hash_min_dist: 10
+  tags_max_chars: 500

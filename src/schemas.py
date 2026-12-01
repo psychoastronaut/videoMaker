@@ -137,6 +137,10 @@ class SceneBeat(BaseModel):
     # split_schematic with a clip on the right: where that clip starts (seconds), so both
     # panels can be time-synced with ``media_start`` of the left one.
     overlay_start: float | None = None
+    # split_schematic continuation: the diagram (right) stays exactly as in the previous beat
+    # (no entrance animation) while the left media changes; polish builds these runs when a
+    # diagram needs more reading time than its own beat.
+    hold_diagram: bool | None = None
     # Clip audio (mixed in the final mux, never per beat): off (default) | on | duck (the
     # narration is ducked while the clip speaks). ``clip_audio_gain`` is a linear gain.
     clip_audio: str | None = None

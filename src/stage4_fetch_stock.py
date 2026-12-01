@@ -31,6 +31,7 @@ from PIL import Image
 from rich.console import Console
 
 from src import graphics, stock_video
+from src import manim_graphics as motion_graphics
 from src.common import USER_AGENT, is_offline, load_config, read_json, write_json
 from src.schemas import LicenseAudit, PrimarySource, SceneBeat, ScenePlan, StockAsset
 from src.stage3_plan_scenes import asset_label, asset_score, flatten_words
@@ -52,6 +53,11 @@ def run(episode_id: str, work_dir: Path) -> dict[str, Any]:
     """Run Stage 4: resolve stock beats and write the license audit."""
     config = load_config()
     stock_cfg = config.get("stock_media", {})
+    resolution = (config.get("pipeline") or {}).get("resolution") or {}
+    frame_w = int(resolution.get("width", 1920))
+    frame_h = int(resolution.get("height", 1080))
+    frame_fps = int((config.get("pipeline") or {}).get("fps", 30))
+    motion_cfg = config.get("motion_graphics") or {}
     cache_dir = work_dir / "stock_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -197,9 +203,11 @@ def run(episode_id: str, work_dir: Path) -> dict[str, Any]:
                               f"'{queries[0]}'; using local {local['id']}[/]")
                 continue
             asset = _fallback_asset(cache_dir, queries[0], beat.id,
-                                    title=beat.callout_text, style=beat.beat_style.value)
+                                    title=beat.callout_text, style=beat.beat_style.value,
+                                    duration=beat.duration, width=frame_w, height=frame_h,
+                                    fps=frame_fps, motion=motion_cfg)
             console.print(f"  [yellow]beat {beat.id}: no free media and no local asset; "
-                          "using a title card[/]")
+                          f"using a {asset.media_type} title card[/]")
         else:
             console.print(f"  beat {beat.id}: {asset.media_type} from "
                           f"{asset.source_platform} '{asset.filename}' ({asset.license_type})")
@@ -272,15 +280,37 @@ def _downgrade_to_local(beat: SceneBeat, asset: dict[str, Any]) -> None:
 
 
 def _fallback_asset(cache_dir: Path, query: str, beat_id: int, title: str | None = None,
-                    style: str = "normal") -> StockAsset:
-    """Designed title card (no debug text) for a stock beat when no media of any kind exists."""
+                    style: str = "normal", duration: float = 4.0, width: int = 1920,
+                    height: int = 1080, fps: int = 30,
+                    motion: dict[str, Any] | None = None) -> StockAsset:
+    """Designed title card (no debug text) for a stock beat when no media of any kind exists.
+
+    With ManimGX installed (and enabled in ``motion_graphics``) the card is an animated MP4;
+    otherwise it is the static Pillow PNG.
+    """
+    text = title or query
+    if motion_graphics.title_cards_enabled(motion):
+        clip = cache_dir / f"fallback_beat{beat_id:03d}.mp4"
+        error = motion_graphics.render_title_card(
+            clip, text, style=style, seconds=max(duration, 0.5), width=width, height=height,
+            fps=fps, settings=motion)
+        if error is None:
+            digest = hashlib.md5(f"{beat_id}:{query}".encode()).hexdigest()[:8]
+            return StockAsset(
+                id=f"fallback_{digest}", source_platform="generated", source_url="",
+                local_path=str(clip), license_type="generated-fallback", license_url="",
+                width=width, height=height, filename=clip.name, beat_id=beat_id, query=query,
+                media_type="video", duration=round(duration, 3),
+                downloaded_at=datetime.now(UTC).isoformat())
+        console.print(f"  [dim]beat {beat_id}: ManimGX title card unavailable "
+                      f"({error}); using a static card[/]")
     card = cache_dir / f"fallback_beat{beat_id:03d}.png"
-    graphics.make_title_card(card, title or query, style)
+    graphics.make_title_card(card, text, style, width, height)
     digest = hashlib.md5(f"{beat_id}:{query}".encode()).hexdigest()[:8]
     return StockAsset(
         id=f"fallback_{digest}", source_platform="generated", source_url="",
         local_path=str(card), license_type="generated-fallback", license_url="",
-        width=1920, height=1080, filename=card.name, beat_id=beat_id, query=query,
+        width=width, height=height, filename=card.name, beat_id=beat_id, query=query,
         downloaded_at=datetime.now(UTC).isoformat())
 
 

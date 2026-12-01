@@ -815,6 +815,9 @@ def _undo_dir(work: Path) -> Path:
     return d
 
 
+ORIGIN = "user"   # who is editing the plan: "user" (fix command) or "validator" (build loop)
+
+
 def mark_hand_edited(work: Path) -> None:
     sp = work / ".stage_state.json"
     try:
@@ -857,7 +860,7 @@ def write_proposal(ctx: Ctx, p: Proposal) -> int:
     with (ctx.work / "fix_log.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "instruction": p.instruction,
-            "actions": p.actions, "undo": n, "targets": p.targets,
+            "origin": ORIGIN, "actions": p.actions, "undo": n, "targets": p.targets,
             "changes": [{"beat": c.beat, "field": c.field, "before": _short(c.before),
                          "after": _short(c.after)} for c in p.changes]},
             ensure_ascii=False, default=str) + "\n")

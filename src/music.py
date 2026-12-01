@@ -514,7 +514,7 @@ def build(ep: Path, cfg: MusicCfg, source: str | None = None, mood: str | None =
     if track is None:
         spec = music_synth.make_spec(seed, mood_name)
         audio = music_synth.synth(total, seed, mood_name, SR, spec)
-        info = {"source": "synth", "title": f"psycho_terminal synth ({mood_name})",
+        info = {"source": "synth", "title": f"terminal synth ({mood_name})",
                 "author": "videoMaker procedural synthesizer", "license": "original (generated)",
                 "free_license": True, "synth_seed": seed, "bpm": spec.bpm}
     audio = carve(audio, cfg)

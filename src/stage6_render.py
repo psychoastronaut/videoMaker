@@ -15,6 +15,7 @@ import dataclasses
 import hashlib
 import itertools
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -28,7 +29,7 @@ from typing import Any
 from PIL import Image
 from rich.console import Console
 
-from src import branding_sound, graphics, music, overlays, theme
+from src import brand_cards, branding_sound, graphics, music, overlays, theme
 from src.common import (
     episode_dir,
     load_config,
@@ -136,12 +137,23 @@ class RenderSettings:
         r = config.get("render", {})
         th = theme.normalize(config.get("theme"))
         term = th == theme.TERMINAL
+        fps_ = int(pipe.get("fps", 30))
+        intro_s, outro_s = max(float(r.get("intro_seconds", 3.0)), 0.5), \
+            max(float(r.get("outro_seconds", 3.0)), 0.5)
+        try:  # the brand's own intro/outro videos set the card lengths
+            from src import brand as brand_mod
+            from src import brand_cards
+
+            intro_s, outro_s = brand_cards.card_seconds(brand_mod.active(config), intro_s,
+                                                        outro_s, fps_)
+        except (OSError, ValueError, KeyError, ImportError):
+            logging.getLogger(__name__).debug("brand card lengths unavailable")
         return cls(
             theme=th,
             crt=theme.normalize_crt(r.get("crt", "subtle" if term else "off")),
             branding=bool(r.get("branding", term)),
-            intro_seconds=max(float(r.get("intro_seconds", 3.0)), 0.5),
-            outro_seconds=max(float(r.get("outro_seconds", 3.0)), 0.5),
+            intro_seconds=intro_s,
+            outro_seconds=outro_s,
             branding_sound=bool(r.get("branding_sound", True)),
             branding_sound_gain=max(float(r.get("branding_sound_gain", 1.0)), 0.0),
             hud=bool(r.get("hud", False)),
@@ -795,9 +807,13 @@ def _compile_split(beat: dict[str, Any], frames: int, ctx: CompileContext) -> Fi
         f"drawbox=x=0:y=0:w={rw}:h={lh}:color={accent}:t={border},setsar=1,format=yuv420p[right]")
 
     e = s.entrance
-    lx = _slide(str(s.sx(SPLIT_MARGIN)), s.sx(320), e, axis=-1, delay=ctx.head)
     rx_final = s.sx(SPLIT_MARGIN + left_w + SPLIT_GAP)
-    rx = _slide(str(rx_final), s.sx(320), e, delay=ctx.head)
+    if beat.get("hold_diagram"):
+        # continuation of a diagram run: both panels already in place, only the media changes
+        lx, rx = str(s.sx(SPLIT_MARGIN)), str(rx_final)
+    else:
+        lx = _slide(str(s.sx(SPLIT_MARGIN)), s.sx(320), e, axis=-1, delay=ctx.head)
+        rx = _slide(str(rx_final), s.sx(320), e, delay=ctx.head)
     job.add_chain(f"[base][left]overlay=x='{lx}':y={top}[b1]")
     job.add_chain(f"[b1][right]overlay=x='{rx}':y={top}[b2]")
     last = "b2"
@@ -1111,9 +1127,14 @@ def run(episode_id: str, work_dir: Path, draft: bool = False) -> dict[str, Any]:
         parts = _assemble(done, spans_by_id={int(b["id"]): sp for b, sp
                                              in zip(beats, spans, strict=True)},
                           ctx=ctx, tmp_dir=tmp_dir, warnings=warnings)
+        card_in = card_out = None
         if branded:
-            parts = [_boot_card("intro", intro_dur, s, tmp_dir, warnings), *parts,
-                     _boot_card("outro", outro_dur, s, tmp_dir, warnings)]
+            t_cards = time.time()
+            card_in = brand_cards.get_card("intro", s, warnings, tmp_dir=tmp_dir)
+            card_out = brand_cards.get_card("outro", s, warnings, tmp_dir=tmp_dir)
+            console.print(f"  Boot cards: {'cached' if card_in.cached and card_out.cached else 'rendered'}"
+                          f" ({time.time() - t_cards:.2f}s)")
+            parts = [card_in.video, *parts, card_out.video]
         concat_file = tmp_dir / "concat.txt"
         concat_file.write_text("".join(f"file '{p}'\n" for p in parts), encoding="utf-8")
         events = collect_clip_audio(
@@ -1121,8 +1142,8 @@ def run(episode_id: str, work_dir: Path, draft: bool = False) -> dict[str, Any]:
             float((config.get("render") or {}).get("clip_audio_gain", 1.0)), warnings)
         sfx = None
         if branded and s.branding_sound and s.branding_sound_gain > 0:
-            sfx = branding_sound.write_wav(tmp_dir / "branding_sfx.wav", intro_dur, video_dur,
-                                           outro_dur, s.audio_rate)
+            sfx = brand_cards.build_sfx(card_in, card_out, intro_dur, video_dur, outro_dur,
+                                        tmp_dir / "branding_sfx.wav", s.audio_rate)
         music_mix = _music_input(config, work_dir, ep_dir, video_dur + intro_dur + outro_dur,
                                  draft, warnings, intro_dur, outro_dur)
         stems = (tmp_dir / "stem_voice.wav", tmp_dir / "stem_music.wav") if music_mix else None
@@ -1182,7 +1203,7 @@ def run(episode_id: str, work_dir: Path, draft: bool = False) -> dict[str, Any]:
 _RENDER_KEYS = ("id", "visual_template", "source_id", "overlay_asset", "stock_asset_id",
                 "primary_source", "media_path", "media_start", "media_end", "callout_text",
                 "overlay_start", "overlay_mode", "pip_asset", "pip_corner", "pip_start",
-                "pip_delay", "highlights", "crop_region",
+                "pip_delay", "highlights", "crop_region", "hold_diagram",
                 "beat_style", "emphasis", "illustrative_defocus", "cutout_path", "badge_path", "lower_third_path",
                 "start_time", "end_time", "_join", "_join_frames")
 _file_hashes: dict[tuple[str, int, int], str] = {}
@@ -1194,6 +1215,12 @@ def _code_revision() -> str:
     for mod in (__file__, graphics.__file__, overlays.__file__, theme.__file__,
                 branding_sound.__file__):
         h.update(Path(mod).read_bytes())
+    try:  # the brand palette/fonts/texts change every beat's look
+        from src import brand_cards
+
+        h.update(brand_cards.brand_signature().encode())
+    except Exception:  # noqa: BLE001
+        h.update(b"nobrand")
     return h.hexdigest()[:12]
 
 
@@ -1492,27 +1519,15 @@ def _assemble(done: list[tuple[dict[str, Any], int, Path, int, int]],
 
 def _boot_card(kind: str, seconds: float, s: RenderSettings, tmp_dir: Path,
                warnings: list[str]) -> Path:
-    """Render the intro/outro boot-sequence card (Pillow frames -> encoder args of the run, so
-    the stream-copy concat stays valid). Intro fades in, outro fades out."""
-    frames_dir = tmp_dir / f"boot_{kind}"
-    fade_in = s.intro_fade if kind == "intro" else 0.0
-    fade_out = s.outro_fade if kind == "outro" and s.outro else 0.0
-    n = theme.write_boot_frames(kind, frames_dir, s.fps, seconds, s.width, s.height,
-                                fade_in, fade_out)
+    """Render one boot card uncached into ``tmp_dir`` (the render itself uses the global cache in
+    ``brand_cards``)."""
     out = tmp_dir / f"boot_{kind}.mp4"
-
-    def cmd(cs: RenderSettings) -> list[str]:
-        return ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-framerate", str(s.fps),
-                "-i", str(frames_dir / "f%04d.png"), "-frames:v", str(n),
-                "-vf", "setsar=1,format=yuv420p", "-r", str(s.fps), "-fps_mode", "cfr",
-                *cs.encoder_args(), "-an", "-video_track_timescale", "15360", str(out)]
-    res = _run(cmd(s), timeout=300)
-    if res.returncode != 0 and s.codec == "h264_nvenc":
+    ok = brand_cards.render_generated(kind, seconds, s, out, tmp_dir / f"boot_{kind}")
+    if not ok and s.codec == "h264_nvenc":
         s.codec = "libx264"
         warnings.append("NVENC failed on the boot card; used libx264")
-        res = _run(cmd(s), timeout=300)
-    if res.returncode != 0:
-        _log_failure(f"boot card {kind}", cmd(s), res)
+        ok = brand_cards.render_generated(kind, seconds, s, out, tmp_dir / f"boot_{kind}")
+    if not ok:
         raise RuntimeError(f"Could not render the {kind} boot card")
     return out
 

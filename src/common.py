@@ -195,7 +195,7 @@ _AUTHORING_FIELDS = (
     "overlay_asset", "callout_text", "beat_style", "search_queries", "emphasis", "stock_media",
     "media_start", "media_end", "transition", "transition_duration",
     "overlay_start", "clip_audio", "clip_audio_gain", "overlay_mode", "pip_asset", "pip_corner",
-    "pip_start", "pip_delay", "highlights", "crop_region",
+    "pip_start", "pip_delay", "highlights", "crop_region", "hold_diagram",
 )
 _RESOLVED_FIELDS = ("media_path", "stock_asset_id", "stock_fallback_of")
 
@@ -204,7 +204,7 @@ def _sig(beats: list[dict], fields: tuple[str, ...]) -> str:
     # optional trim fields only count once set, so v1 plans keep their signature
     optional = ("media_start", "media_end", "transition", "transition_duration",
                 "overlay_start", "clip_audio", "clip_audio_gain", "overlay_mode", "pip_asset",
-                "pip_corner", "pip_start", "pip_delay", "highlights", "crop_region")
+                "pip_corner", "pip_start", "pip_delay", "highlights", "crop_region", "hold_diagram")
     payload = [{k: b.get(k) for k in fields if not (k in optional and b.get(k) is None)}
                for b in beats]
     return hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()

@@ -613,7 +613,21 @@ def callout_from_narration(callout: str, text: str) -> bool:
 
 ADJECTIVES = frozenset(
     ["dark", "clean", "good", "bad", "big", "small", "little", "whole", "perfect", "new", "old", "first", "last", "same", "real", "cool", "great", "nice", "long", "short", "high", "low", "hot", "cold", "fast", "slow", "tiny", "huge", "simple", "hard", "easy", "empty", "full", "bright", "quiet", "loud", "janky", "broken", "wrong", "right", "top", "bottom", "whole", "entire", "single"])
-BRAND = frozenset(["psycho", "astronaut", "welcome", "subscribe", "channel", "video", "watching"])
+_BRAND_BASE = frozenset(["welcome", "subscribe", "channel", "video", "watching"])
+
+
+class _BrandWords:
+    """Set-like: generic channel words plus the words of the active brand name."""
+
+    def __contains__(self, w: object) -> bool:
+        if w in _BRAND_BASE:
+            return True
+        from src import brand
+
+        return w in brand.name_words()
+
+
+BRAND = _BrandWords()
 
 
 def stock_query(text: str, max_words: int = 4, exclude: frozenset[str] = frozenset()) -> str:
@@ -747,9 +761,7 @@ def clean_query(text: str, max_words: int = 6) -> str:
 # --------------------------------------------------------------------------- LLM planner
 
 SYSTEM_PROMPT = (
-    "You are the editor of the YouTube channel 'Psycho Astronaut'. Style: fast, experimental, "
-    "engineering-focused, like Michael Reeves, Stuff Made Here, ElectroBOOM, Colin Furze and "
-    "Allen Pan. Turn the voiceover transcript into a JSON edit plan (beats).\n\n"
+    "You are the editor of the YouTube channel '@@BRAND@@'. Style: @@STYLE@@. Turn the voiceover transcript into a JSON edit plan (beats).\n\n"
     "RULES:\n"
     "- Beats must cover the whole voiceover contiguously: start at 0, each start_time equals "
     "the previous end_time, the last end_time equals the total duration.\n"
@@ -845,6 +857,15 @@ def _extract_json(content: str) -> Any:
         raise ValueError("no JSON object found in LLM response")
     end = max(content.rfind("}"), content.rfind("]"))
     return json.loads(content[start: end + 1])
+
+
+def system_prompt() -> str:
+    """SYSTEM_PROMPT with the active brand's name and editing style filled in."""
+    from src import brand
+
+    b = brand.active()
+    return SYSTEM_PROMPT.replace("@@BRAND@@", str(b.get("name", ""))).replace(
+        "@@STYLE@@", str(b.get("editor_style", "")))
 
 
 CHUNK_SYSTEM = (

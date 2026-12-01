@@ -20,6 +20,8 @@ def hermetic_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     episodes.mkdir()
     monkeypatch.setenv(ENV_EPISODES, str(episodes))
     monkeypatch.setenv(ENV_OFFLINE, "1")
+    monkeypatch.delenv("VIDEOMAKER_BRAND", raising=False)
+    monkeypatch.setenv("VIDEOMAKER_BRAND_CACHE", str(tmp_path / "brand_cache"))
     cfg = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())
     cfg["pipeline"]["video_codec"] = "libx264"
     cfg["pipeline"]["x264_preset"] = "ultrafast"

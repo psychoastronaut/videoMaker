@@ -237,5 +237,5 @@ def test_relevance_rejects_logos_icons_maps_clipart() -> None:
 
 def test_stock_query_drops_mood_and_brand_words() -> None:
     ctx = make_ctx()
-    q = ctx.stock_query("Welcome to Psycho Astronaut, it finally worked")
-    assert "psycho" not in q.lower() and "finally" not in q.lower()
+    q = ctx.stock_query("Welcome to Your Channel, it finally worked")
+    assert "channel" not in q.lower() and "finally" not in q.lower()

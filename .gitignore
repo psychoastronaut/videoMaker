@@ -47,3 +47,12 @@ episodes/*
 /*.json
 !/pyproject.toml
 /hubble_final.png
+
+# Personal brand profiles: only the neutral default and its docs are tracked.
+brands/*
+!brands/default.yaml
+!brands/README.md
+
+# Generated brand assets (avatar, logo, banner, intro/outro): only the README is tracked.
+branding/*
+!branding/README.md

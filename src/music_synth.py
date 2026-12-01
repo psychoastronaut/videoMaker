@@ -1,6 +1,6 @@
 """Procedural background music (numpy/scipy only): 100% original, no licence risk.
 
-Dark, discreet ambient/synthwave for the "psycho_terminal" channel: detuned saw pad, soft
+Dark, discreet ambient/synthwave for the terminal-theme channel: detuned saw pad, soft
 sub-bass, sparse echoing arpeggio, light hats, a small algorithmic reverb. Minor modes, 80-100
 BPM, a deterministic result for a given ``(duration, seed, mood)``, sections that add/remove
 layers (intro pad -> bass -> arp -> hats -> break ...) and a fade in/out.

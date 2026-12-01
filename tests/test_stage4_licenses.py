@@ -73,7 +73,7 @@ def test_offline_never_queries(tmp_path: Path) -> None:
 
 
 def test_fallback_card_is_audited_and_per_beat(tmp_path: Path) -> None:
-    a = _fallback_asset(tmp_path, "robot arm", 3)
+    a = _fallback_asset(tmp_path, "robot arm", 3, motion={"enabled": False})
     assert a.license_type == "generated-fallback"
     assert a.beat_id == 3
     assert Path(a.local_path).is_file()

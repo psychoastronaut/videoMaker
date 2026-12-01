@@ -17,9 +17,8 @@ def terminal(monkeypatch):
     monkeypatch.setattr(theme, "active", lambda: theme.TERMINAL)
 
 
-def test_palette_matches_site_and_is_legible():
-    assert theme.GREEN == (0, 255, 65) and theme.CYAN == (0, 255, 249)
-    assert theme.MAGENTA == (255, 0, 255)
+def test_default_palette_is_legible():
+    theme._sync_brand()
     scrim = theme.SCRIM[:3]
     for style, col in theme.STYLE_ACCENTS.items():
         assert theme.contrast(col, scrim) >= 7.0, style

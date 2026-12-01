@@ -123,3 +123,26 @@ def test_audit_flags_each_problem():
     kinds = {k for _, k, _ in polish.audit(bs, ASSETS, words((7.0, "mirror")))}
     assert {"read_time", "motion_transition", "short_beat", "static_overlay",
             "tail_repeat"} <= kinds
+
+
+def test_diagram_run_holds_diagram_over_following_beats():
+    bs = [beat(0, 0, 4), beat(1, 4, 6.0, src="schematic_a"), beat(2, 6.0, 8.2),
+          beat(3, 8.2, 10.4), beat(4, 10.4, 16)]
+    out, rep = polish.polish_beats(bs, ASSETS, words((4.0, "a"), (6.0, "b")))
+    assert rep.count("run") == 1
+    run = [b for b in out if b["overlay_asset"] == "schematic_a"]
+    assert len(run) >= 2 and run[0]["visual_template"] == "split_schematic"
+    assert all(b["hold_diagram"] for b in run[1:]) and not run[0].get("hold_diagram")
+    assert all(b["transition"] == "none" for b in run[1:])
+    assert run[0]["source_id"] != run[1]["source_id"]          # the left panel changes media
+    assert sum(b["end_time"] - b["start_time"] for b in run) >= polish.read_need(run[0], ASSETS, polish.settings(None)) - 0.3
+    assert total(out) == 16 and contiguous(out)
+    assert not [x for x in polish.audit(out, ASSETS, []) if x[1] in ("read_time", "short_beat")]
+
+
+def test_run_beats_keep_narration_boundaries():
+    bs = [beat(0, 0, 4), beat(1, 4, 6.5, src="schematic_a"), beat(2, 6.5, 9.5),
+          beat(3, 9.5, 16)]
+    out, _ = polish.polish_beats(bs, ASSETS, words((4.0, "null"), (6.6, "flaw"), (9.6, "x")))
+    assert [b["start_time"] for b in out][:4] == [0, 4, 6.5, 9.5]
+    assert [b.get("hold_diagram") for b in out[1:3]] == [None, True]
