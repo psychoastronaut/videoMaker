@@ -72,7 +72,7 @@ def test_golden_terminal_lower_third() -> None:
 
 
 def test_golden_logo() -> None:
-    check_golden("logo", theme.logo_image(14))
+    check_golden("logo", theme.logo_image(14, word="TEST"))
 
 
 def test_golden_grid_background() -> None:

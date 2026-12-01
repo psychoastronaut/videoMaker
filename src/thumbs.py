@@ -16,10 +16,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance
 
 from src import brand as brandmod
-from src import theme
+from src import theme, thumb_style
 
 W, H = 1280, 720
 MAX_BYTES = 2_000_000
@@ -431,11 +431,19 @@ def layout_big_number(c: Cand, copy: dict[str, Any], b: dict[str, Any], ep: Path
     value = str(fig.get("value") or "").strip()
     if not value:
         return None
-    base = _bg()
-    photo = fill_crop(_open(c), 640, H, (0.5, 0.4))
+    pal = thumb_style.palette(b)
     px = W - 640 if variant % 2 == 0 else 0
-    base.paste(photo, (px, 0))
-    base.alpha_composite(gradient(640, H, "left" if px else "right", 235), (px, 0))
+    cut = thumb_style.cutout_for(c.path, ep / "work" / "thumb_cutouts")
+    if cut is not None:
+        base = thumb_style.scene((W, H), b, seed=21 + variant, planet=False)
+        subj = thumb_style.rim_light(thumb_style.fit(cut, 600, H - 60), pal["secondary"])
+        base.alpha_composite(subj, (px + (640 - subj.width) // 2, H - subj.height + 30))
+    else:
+        base = thumb_style.scene((W, H), b, seed=21 + variant, planet=False)
+        photo = thumb_style.duotone(fill_crop(_open(c), 640, H, (0.5, 0.4)).convert("RGB"),
+                                    pal["bg"], pal["secondary"], 0.45).convert("RGBA")
+        base.paste(photo, (px, 0))
+        base.alpha_composite(gradient(640, H, "left" if px else "right", 235), (px, 0))
     cap = fig.get("caption_lines") or []
     colors = [theme.GREEN]
     size, _bw, bh, _ = fit_lines([value], 700, 300, 320, 140)
@@ -459,8 +467,11 @@ def layout_stamp(c: Cand, copy: dict[str, Any], b: dict[str, Any], ep: Path,
     if len(words) < 2:
         return None
     im = fill_crop(_open(c), W, H, (0.5, 0.4))
-    im = ImageEnhance.Color(im).enhance(0.35)
-    im = ImageEnhance.Brightness(im).enhance(0.55)
+    pal = thumb_style.palette(b)
+    im = thumb_style.duotone(ImageEnhance.Brightness(im.convert("RGB")).enhance(0.6),
+                             pal["bg"], pal["secondary"], 0.7)
+    sc = thumb_style.scene((W, H), b, seed=33, planet=False).convert("RGB")
+    im = ImageChops.screen(im, Image.eval(sc, lambda v: int(v * 0.5)))
     base = im.convert("RGBA")
     size, bw, bh, _ = fit_lines([w.upper() for w in words[:2]], 700, 330, 200, 110)
     if not size:
@@ -486,20 +497,22 @@ def layout_hero(c: Cand, copy: dict[str, Any], b: dict[str, Any], ep: Path,
     lines = [ln.upper() for ln in (copy.get("headline") or [])][:3]
     if not lines:
         return None
-    base = _bg()
+    pal = thumb_style.palette(b)
+    base = thumb_style.scene((W, H), b, seed=11 + variant, planet=variant % 2 == 1)
     cut = c.origin.startswith("work/cutouts")
     glow_x = W - 400 if variant % 2 == 0 else 400
-    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(glow).ellipse((glow_x - 330, 60, glow_x + 330, 660), fill=theme.CYAN + (110,))
-    base.alpha_composite(glow.filter(ImageFilter.GaussianBlur(90)))
+    base.alpha_composite(thumb_style.glow_blob((W, H), glow_x, 340, 300, pal["accent"], 120))
     im = _open(c)
+    if not cut:
+        auto = thumb_style.cutout_for(c.path, ep / "work" / "thumb_cutouts")
+        if auto is not None:
+            im, cut = auto, True
     if cut:
         bb = im.getchannel("A").getbbox()
         if bb:
             im = im.crop(bb)
-        s = min(560 / im.width, 640 / im.height)
-        im = im.resize((max(round(im.width * s), 1), max(round(im.height * s), 1)), Image.LANCZOS)
-        base.alpha_composite(im, (glow_x - im.width // 2, H - 60 - im.height - 40))
+        im = thumb_style.rim_light(thumb_style.fit(im, 580, 640), pal["secondary"])
+        base.alpha_composite(im, (glow_x - im.width // 2, H - im.height + 20))
     else:
         ph = fill_crop(im, 560, 560, (0.5, 0.4)).convert("RGBA")
         m = Image.new("L", ph.size, 0)
@@ -508,7 +521,7 @@ def layout_hero(c: Cand, copy: dict[str, Any], b: dict[str, Any], ep: Path,
         ph.putalpha(m)
         base.alpha_composite(ph, (glow_x - 280, 70))
         ImageDraw.Draw(base).rounded_rectangle(
-            (glow_x - 280, 70, glow_x + 279, 629), radius=24, outline=theme.CYAN + (255,),
+            (glow_x - 280, 70, glow_x + 279, 629), radius=24, outline=pal["secondary"] + (255,),
             width=4)
     text_w = 640
     lines, size, bw, bh, _ = fit_wrapped(lines, text_w, 460, 170, MIN_MAIN_PX)
@@ -676,6 +689,7 @@ def build(ep: Path, out: Path, copy: dict[str, Any], b: dict[str, Any], n: int =
             continue
         for im in thumb.images:
             used.add(ep / im["path"] if not Path(im["path"]).is_absolute() else Path(im["path"]))
+        thumb.image = thumb_style.hud_frame(thumb.image, thumb_style.palette(b))
         tag = draw_tag(thumb.image, b)
         blocks = thumb.blocks + ([tag] if tag else [])
         chk = check(thumb.image, blocks)

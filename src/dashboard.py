@@ -95,6 +95,32 @@ def brand_theme(b: dict[str, Any] | None = None) -> Theme:
         return THEMES["terminal"]
 
 
+def _brand_tag() -> str:
+    from src import brand as brandmod
+
+    try:
+        return brandmod.tag_text(brandmod.active()).upper()
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def _brand_mark(height: int) -> Any:
+    """Brand logo mark (RGBA) scaled to ``height`` px, or None when no asset exists."""
+    from PIL import Image
+
+    from src import brand as brandmod
+    from src import brand_assets
+
+    try:
+        path = brand_assets.brand_dir(brandmod.active()) / "logo_mark.png"
+        if not path.is_file():
+            return None
+        im = Image.open(path).convert("RGBA")
+        return im.resize((max(round(im.width * height / im.height), 1), height), Image.LANCZOS)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def _brand_title() -> str:
     from src import brand as brandmod
 
@@ -976,6 +1002,9 @@ def render(v: View, theme: Theme, width: int, height: int) -> Styled:
     head.append(f" {_brand_title()} ", style=f"bold {theme.c(theme.bg)} on {theme.c(theme.accents[0])}")
     head.append(f"  {v.ep_id}", style=f"bold {theme.c(theme.accents[1])}")
     head.append(f"   {sum(s.status == 'done' for s in v.stages)}/{len(v.stages)} stages done", style=theme.c(theme.dim))
+    tag = _brand_tag()
+    if tag and width > 70:
+        head.append(f"   {tag}", style=f"bold {theme.c(theme.accents[0])}")
     status = Text(no_wrap=True, overflow="ellipsis")
     run = next((s for s in v.stages if s.status == "running"), None)
     status.append(f" {v.mode.upper()} ", style=f"bold {theme.c(theme.bg)} on {theme.c(theme.accents[1])}")
@@ -1131,6 +1160,9 @@ def _save_png(con: Console, root: Any, theme: Theme, out: Path) -> None:
                 elif chh != " ":
                     dr.text((x0, y0 + 1), chh, font=fb if (st and st.bold) else fr, fill=fgc)
                 x += 1
+    mark = _brand_mark(ch - 4)
+    if mark is not None:
+        img.paste(mark, (img.width - mark.width - 6, 2), mark)
     img.save(out)
 
 

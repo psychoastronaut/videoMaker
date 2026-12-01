@@ -52,3 +52,12 @@ def make_schematic(path: Path) -> None:
     img = Image.new("RGB", (640, 360), (10, 10, 26))
     ImageDraw.Draw(img).rectangle([100, 100, 540, 260], outline=(74, 144, 217), width=6)
     img.save(path)
+
+
+@pytest.fixture(autouse=True)
+def _reset_theme(hermetic_env: Path) -> None:
+    """A test that applied a non-default brand must not leak into later (golden) tests."""
+    from src import theme
+
+    theme._brand_key = None
+    theme._sync_brand()

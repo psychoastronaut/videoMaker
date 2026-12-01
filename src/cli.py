@@ -356,7 +356,7 @@ def _run_stage(stage: Stage, episode_id: str, force: bool = False) -> Any:
 # --------------------------------------------------------------------------- commands
 
 
-@app.command()
+@app.command(rich_help_panel="Pipeline")
 def run(
     episode_id: str = typer.Argument(..., help="Episode ID (e.g., ep01-sample)"),
     force: bool = typer.Option(False, "--force", "-f", help="Re-run every stage"),
@@ -427,7 +427,7 @@ def _single(key: str, episode_id: str, **kwargs: Any) -> None:
     _execute(STAGE_BY_KEY[key], episode_id, ep / "work", **kwargs)
 
 
-@app.command()
+@app.command(rich_help_panel="Stages")
 def audio(
     episode_id: str = typer.Argument(..., help="Episode ID"),
     report: bool = typer.Option(False, "--report", help="Print before/after metrics"),
@@ -438,7 +438,7 @@ def audio(
     _single("audio", episode_id, report=report, preset=preset, ab=ab)
 
 
-@app.command()
+@app.command(rich_help_panel="Stages")
 def transcribe(
     episode_id: str = typer.Argument(..., help="Episode ID"),
     force: bool = typer.Option(False, "--force", "-f", help="Re-transcribe even if up to date"),
@@ -447,14 +447,14 @@ def transcribe(
     _single("transcribe", episode_id, force=force)
 
 
-@app.command()
+@app.command(rich_help_panel="Stages")
 def index(episode_id: str = typer.Argument(..., help="Episode ID")) -> None:
     """Stage 2 only: index local assets (+ semantic index when a backend is available)."""
     _single("index", episode_id)
     _single("semantic", episode_id)
 
 
-@app.command()
+@app.command(rich_help_panel="Stages")
 def stabilize(
     episode_id: str = typer.Argument(..., help="Episode ID (needs work/local_assets.json)"),
     force: bool = typer.Option(False, "--force", "-f", help="Ignore the cache and redo"),
@@ -479,7 +479,7 @@ def stabilize(
     console.print(f"{len(summary['stabilized'])} stabilized, {summary['skipped']} steady")
 
 
-@app.command()
+@app.command(rich_help_panel="Stages")
 def upscale(
     episode_id: str = typer.Argument(..., help="Episode ID (needs work/local_assets.json)"),
     force: bool = typer.Option(False, "--force", "-f", help="Ignore the cache and redo"),
@@ -503,13 +503,13 @@ def upscale(
     console.print(f"{len(summary['upscaled'])} upscaled, {summary['skipped']} skipped")
 
 
-@app.command()
+@app.command(rich_help_panel="Stages")
 def semantic(episode_id: str = typer.Argument(..., help="Episode ID")) -> None:
     """Stage 2a only: build the semantic (visual) index of the local assets."""
     _single("semantic", episode_id)
 
 
-@app.command("eval-matching")
+@app.command("eval-matching", rich_help_panel="Quality")
 def eval_matching(
     episode_id: str = typer.Argument(..., help="Episode ID (needs work/local_assets.json)"),
     backend: str = typer.Option("all", "--backend", "-b",
@@ -525,7 +525,7 @@ def eval_matching(
     em.run(ep / "work", backend, pairs)
 
 
-@app.command("eval-plan")
+@app.command("eval-plan", rich_help_panel="Quality")
 def eval_plan(
     episode_id: str = typer.Argument(..., help="Episode ID (needs work/scene_plan.json)"),
     scene_map: Path | None = typer.Option(None, "--map", help="scene_map.json (default raw/)"),  # noqa: B008
@@ -536,13 +536,13 @@ def eval_plan(
     ep_.run(get_episode_dir(episode_id) / "work", scene_map)
 
 
-@app.command()
+@app.command(rich_help_panel="Stages")
 def prefetch(episode_id: str = typer.Argument(..., help="Episode ID")) -> None:
     """Stage 2b only: pre-fetch a pool of free stock media from the script/transcript."""
     _single("prefetch", episode_id)
 
 
-@app.command()
+@app.command(rich_help_panel="Stages")
 def plan(
     episode_id: str = typer.Argument(..., help="Episode ID"),
     force: bool = typer.Option(False, "--force", "-f",
@@ -565,7 +565,7 @@ def plan(
     _single("plan", episode_id)
 
 
-@app.command()
+@app.command(rich_help_panel="Quality")
 def describe(
     episode_id: str = typer.Argument(..., help="Episode ID (needs work/local_assets.json)"),
     vlm: str = typer.Option("qwen2.5vl:3b", "--vlm", help="Ollama vision model "
@@ -585,19 +585,19 @@ def describe(
     d.run(ep / "work", vlm, write, force, only=list(only) if only else None, list_only=list_only)
 
 
-@app.command()
+@app.command(rich_help_panel="Stages")
 def fetch(episode_id: str = typer.Argument(..., help="Episode ID")) -> None:
     """Stage 4 only: fetch CC0/PD stock media for stock beats."""
     _single("fetch", episode_id)
 
 
-@app.command()
+@app.command(rich_help_panel="Stages")
 def cutouts(episode_id: str = typer.Argument(..., help="Episode ID")) -> None:
     """Stage 5 only: generate cutouts, badges and lower-thirds."""
     _single("cutouts", episode_id)
 
 
-@app.command()
+@app.command(rich_help_panel="Stages")
 def music(
     episode_id: str = typer.Argument(..., help="Episode ID"),
     source: str | None = typer.Option(
@@ -618,7 +618,7 @@ def music(
     _single("music", episode_id, source=source, mood=mood, preview=preview)
 
 
-@app.command()
+@app.command(rich_help_panel="Stages")
 def render(episode_id: str = typer.Argument(..., help="Episode ID"),
            draft: bool = typer.Option(False, "--draft", help="Fast low-res preview -> "
                                       "out/draft.mp4 (640x360, x264 ultrafast, no transitions)"),
@@ -640,7 +640,7 @@ def render(episode_id: str = typer.Argument(..., help="Episode ID"),
 
 
 brand_app = typer.Typer(help="Brand profile tools (boot-card cache)", no_args_is_help=True)
-app.add_typer(brand_app, name="brand")
+app.add_typer(brand_app, name="brand", rich_help_panel="Brand")
 
 
 @brand_app.command("render-cards")
@@ -721,7 +721,7 @@ def brand_clear_cache(yes: bool = typer.Option(False, "--yes", "-y", help="No co
     console.print(f"  removed {brand_cards.clear_cache()} file(s) from {where}")
 
 
-@app.command("package")
+@app.command("package", rich_help_panel="Stages")
 def package_cmd(
     episode_id: str = typer.Argument(..., help="Episode ID"),
     thumbs: int = typer.Option(3, "--thumbs", min=1, max=6,
@@ -737,7 +737,7 @@ def package_cmd(
     _auto_validate(episode_id, strict)
 
 
-@app.command()
+@app.command(rich_help_panel="Pipeline")
 def build(
     episode_id: str = typer.Argument(..., help="Episode ID"),
     no_loop: bool = typer.Option(False, "--no-loop", help="Render + validate only, no corrections"),
@@ -762,7 +762,7 @@ def build(
         raise typer.Exit(1)
 
 
-@app.command()
+@app.command(rich_help_panel="Quality")
 def polish(
     episode_id: str = typer.Argument(..., help="Episode ID"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show the diff, change nothing"),
@@ -779,7 +779,7 @@ def polish(
         raise typer.Exit(1) from e
 
 
-@app.command()
+@app.command(rich_help_panel="Quality")
 def retime(
     episode_id: str = typer.Argument(..., help="Episode ID"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Write the report only, keep the plan"),
@@ -796,7 +796,7 @@ def retime(
         raise typer.Exit(1) from e
 
 
-@app.command()
+@app.command(rich_help_panel="Quality")
 def fix(
     episode_id: str = typer.Argument(..., help="Episode ID"),
     instruction: str | None = typer.Argument(None, help='Correction in PT or EN, e.g. "no 0:08 troque o clipe"'),
@@ -829,7 +829,7 @@ def fix(
         raise typer.Exit(1) from e
 
 
-@app.command()
+@app.command(rich_help_panel="Quality")
 def validate(
     episode_id: str = typer.Argument(..., help="Episode ID"),
     strict: bool = typer.Option(False, "--strict", help="Exit 1 when there are errors"),
@@ -860,7 +860,7 @@ def validate(
         raise typer.Exit(1)
 
 
-@app.command()
+@app.command(rich_help_panel="Episode")
 def create_demo(
     episode_id: str = typer.Argument("ep-demo", help="Episode ID for the demo"),
 ) -> None:
@@ -875,7 +875,7 @@ def create_demo(
     console.print(Panel("[bold green]Demo episode created![/]", subtitle=f"Location: {ep}"))
 
 
-@app.command()
+@app.command(rich_help_panel="Episode")
 def new(
     episode_id: str | None = typer.Argument(None, help="New episode ID (folder under episodes/)"),
     template: str = typer.Option("blank", "--template", "-t", help="blank | tutorial | diy"),
@@ -906,7 +906,7 @@ def new(
     console.print(scaffold.next_steps(episode_id), markup=False)
 
 
-@app.command()
+@app.command(rich_help_panel="Episode")
 def status(episode_id: str = typer.Argument(..., help="Episode ID")) -> None:
     """Show the status of every pipeline stage for an episode."""
     ep = get_episode_dir(episode_id)
@@ -954,7 +954,7 @@ def status(episode_id: str = typer.Argument(..., help="Episode ID")) -> None:
         pass
 
 
-@app.command()
+@app.command(rich_help_panel="Episode")
 def inspect(episode_id: str, stage: str = typer.Argument("plan", help="Stage to inspect")) -> None:
     """Print a stage artifact (transcript, assets, plan, licenses)."""
     work = get_episode_dir(episode_id) / "work"
@@ -975,7 +975,7 @@ def inspect(episode_id: str, stage: str = typer.Argument("plan", help="Stage to 
     console.print(json.dumps(read_json(path), indent=2, ensure_ascii=False), markup=False)
 
 
-@app.command()
+@app.command(rich_help_panel="Episode")
 def dashboard(
     episode_id: str = typer.Argument(..., help="Episode ID"),
     theme: str = typer.Option("slate", "--theme", help="slate | terminal (alias: psycho)"),
