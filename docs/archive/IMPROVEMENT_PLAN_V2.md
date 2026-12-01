@@ -1,4 +1,4 @@
-# Psycho Astronaut — Plano V2: edição guiada pelo conteúdo (áudio/transcrição ↔ imagem)
+# videoMaker — Plano V2: edição guiada pelo conteúdo (áudio/transcrição ↔ imagem)
 
 ## Problema
 No `ep-real` as escolhas de imagem e de corte não têm relação com o que a narração diz. Causa: o Stage 2 descreve assets só por nome de arquivo/sidecar, e o Stage 3 escolhe por palavra-chave. Nada "vê" o conteúdo visual nem compara o sentido da frase com ele. O stock também é escolhido só por texto de título/tags.

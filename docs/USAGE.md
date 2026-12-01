@@ -11,7 +11,7 @@ python -m src.cli --config episodes/<ep>/config.yaml <command> <ep>
 
 ```bash
 python -m src.cli new --list-templates
-python -m src.cli new my-ep --template diy --theme psycho_terminal --no-stock
+python -m src.cli new my-ep --template diy --theme terminal --no-stock
 ```
 
 `new` options: `--template/-t blank|tutorial|diy`, `--theme`, `--stock/--no-stock`
@@ -169,10 +169,10 @@ python -m src.cli --config episodes/my-ep/config.yaml dashboard my-ep --run --fo
 python -m src.cli --config episodes/my-ep/config.yaml dashboard my-ep --run --record out.cast --snapshot-at-end end.png
 python -m src.cli --config episodes/my-ep/config.yaml dashboard my-ep --follow               # attach to a running run/render
 python -m src.cli --config episodes/my-ep/config.yaml dashboard my-ep --replay --speed 2 --video
-python -m src.cli --config episodes/my-ep/config.yaml dashboard my-ep --snapshot snap.png --size 140x44 --theme psycho
+python -m src.cli --config episodes/my-ep/config.yaml dashboard my-ep --snapshot snap.png --size 140x44 --theme terminal
 ```
 
-- `--theme slate|psycho`; `--snapshot` writes `.svg|.png|.txt` without a terminal.
+- `--theme slate|terminal` (`psycho` is a legacy alias; the terminal theme takes the brand colours); `--snapshot` writes `.svg|.png|.txt` without a terminal.
 - `--preview auto|kitty|iterm|sixel|blocks|quadrants`: real images in Kitty/iTerm2/sixel (chafa)
   terminals, otherwise character blocks. Example: `--preview kitty`.
 - Ctrl-C stops the pipeline cleanly (exit 130); the pipeline's exit code is propagated.
@@ -269,9 +269,17 @@ diagram seconds shown vs needed), saves `work/scene_plan.prev.json`, marks the p
   renderer also maps them to a crossfade unless `allow_motion` is passed to `resolve_joins`.
   Glitch joins stay only when `render.glitch_transitions` is on.
 * Reading time: a beat with a diagram stays up `max(3.5 s, 0.35 s x legible words + 1 s)`, at most
-  9 s (legible words: quoted labels and capitalised words of the sidecar text). The time comes from
-  the next beat (the diagram stays during the following phrase; boundaries snap to word starts),
-  short neighbours are absorbed, at most 1 s from the previous beat; other diagrams are never robbed.
+  9 s (legible words: quoted labels and capitalised words of the sidecar text). A diagram that
+  lacks the time becomes a *run*: the diagram stays fixed in the right panel of consecutive
+  `split_schematic` beats (`hold_diagram: true` on the continuations: no entrance animation, hard
+  cut) while the left panel changes media on the original beat boundaries; the run takes the short
+  following beats about the same subject (the previous phrase ends mid-sentence, or they share
+  words with the diagram) and immediate repeats of the same diagram. Left media comes from the beat
+  itself or, for a bare diagram beat, a fitting clip/image not used nearby (honours sidecar
+  `avoid`/`segments`). Narration timing is untouched. Only when no neighbour fits (or the
+  shortfall is below `run_min_deficit`, 0.8 s) the time comes from the next beat (boundaries snap
+  to word starts), absorbed short neighbours, at most 1 s from the previous beat; other diagrams
+  are never robbed and the audit counts a run's total on-screen time.
 * Minimum beat: 2.2 s (3 s for diagrams): extended from neighbours with slack, else merged.
   A diagram beat is never merged away.
 * Ending: in the last 25 s no asset (or near-duplicate name: year/`_small` ignored) may appear that
@@ -283,7 +291,27 @@ diagram seconds shown vs needed), saves `work/scene_plan.prev.json`, marks the p
 * QA: `render` adds `polish: beat N (kind): ...` warnings (short beat, unreadable diagram, sideways
   join, uncited cutout, repeat in the ending) and `fix --review` lists the same beats. Thresholds
   live under `polish:` in the config (`min_beat`, `min_text_beat`, `read_min`, `read_per_word`,
-  `read_extra`, `read_max`, `tail_window`, `repeat_window`, `generic_terms`).
+  `read_extra`, `read_max`, `run_min_deficit`, `tail_window`, `repeat_window`, `generic_terms`).
+
+## Retime (new take of the same script)
+
+```bash
+python -m src.cli --config episodes/my-ep/config.yaml retime my-ep [--dry-run]
+python -m src.cli --config episodes/my-ep/config.yaml polish my-ep
+python -m src.cli --config episodes/my-ep/config.yaml render my-ep
+```
+
+When the voice chain is re-run, or the voice is re-recorded for the SAME script, the plan's times no
+longer match the audio. `retime` re-transcribes `work/voiceover_clean.wav` (Stage 1), aligns the old
+words to the new ones by normalised text (sequence alignment; a match whose shift disagrees with its
+neighbours by more than 0.7 s is dropped, because Whisper sometimes loses a phrase and pins a word
+elsewhere) and maps every beat boundary through a monotone piecewise-linear time map anchored at the
+matched words: a cut in a pause keeps its place in it, a cut inside a word snaps to its nearest
+edge. Beats stay contiguous and the last one ends at the audio duration. Words the new transcript
+lost are restored (flag `restored`) in `work/transcript.json` so word-based rules still see them.
+Files: `work/retime_report.json` (per beat old/new start and end, max/mean shift, matched words),
+`work/transcript.before_retime.json`, `work/scene_plan.prev.json` (backup). `--dry-run` writes only
+the report. Run `polish` afterwards (retiming can shorten a beat below a rule's minimum).
 
 ## Decision planner
 
@@ -350,6 +378,113 @@ candidates); the assignment rules (caps, no-reuse window) bring it down because 
 repeats the same diagram on neighbouring beats. Descriptions matter far more than the model:
 with opaque ids, no description gives 6 % intended, `qwen2.5vl:3b` descriptions 42-48 %,
 `qwen3-vl:8b` 48 %, the hand-written sidecars 65 %.
+
+## Brand profiles
+
+A profile is the channel identity: a YAML file in `brands/` (or any path). `brands/default.yaml`
+is neutral; copy it to `brands/<name>.yaml` (git-ignored) and select it:
+
+```yaml
+# episodes/<id>/config.yaml
+brand: mychannel            # or  brand: {profile: mychannel, handle: "@other"}  (inline overrides)
+```
+
+`VIDEOMAKER_BRAND=<name|path>` overrides the config. Resolution order: `default.yaml` < your
+profile (it may `extends:` another) < inline overrides, merged key by key (lists are replaced).
+The profile drives the boot intro/outro cards and sounds, the terminal theme colours and fonts, the
+dashboard title, the planner prompt, the thumbnail tag and the whole package stage (titles follow
+`manifesto` and `title_style`; the description footer, links and hashtags come from it). Fields:
+see [brands/README.md](../brands/README.md).
+
+**`brands/` vs `branding/`.** `brands/<name>.yaml` is the profile (what you edit);
+`branding/<name>/` holds the assets generated from it: `avatar.png` (800x800), `logo.png` +
+`logo_mark.png` (transparent), `banner.png` (2048x1152, safe area 1235x338), `social-preview.png`
+(1280x640), `intro/outro .mp4/.wav`, `meta.json` (input hashes) and a short README. Personalise by
+editing the profile and running `python -m src.cli brand build [--only avatar,logo,banner,social,cards]
+[--force]`; `brand list` shows profiles and their files, `brand path` prints the folder. Files named
+in the profile (`avatar:`, `logo:`, `banner:`, `social_preview:`, `intro_video:`, `outro_video:`) win
+over generated ones; `avatar_style: monogram|helmet` picks the generated avatar. Everything in
+`branding/` is git-ignored except its README.
+
+**Intro/outro cards.** They do not depend on the episode, so they are rendered once into
+`branding/<profile>/` and every render only concatenates the ready files (they are used while
+`meta.json` matches the hash; if the profile or render settings changed the render warns,
+archives the old cards in `branding/<profile>/archive/<date>/` and regenerates).
+`VIDEOMAKER_BRAND_CACHE` switches back to a hash-per-directory cache at that path. The hash covers the brand profile, theme, resolution, fps,
+texts, sounds, encoder settings, fonts, your own intro/outro videos and the card code. Measured on
+the Hubble episode (1920x1080@30, NVENC): 15.9 s of card work per render before, 0.35 s with the
+cache (first render 14.7 s). `python -m src.cli brand render-cards [--force]` pre-generates them;
+`python -m src.cli brand clear-cache` deletes the stored cards (asks first; `--yes` skips it). The beat render cache key also includes the
+brand profile, so changing colours/fonts/texts re-renders beats automatically. To use your own
+videos set `intro_video:` / `outro_video:` in the profile. Old configs with `theme: psycho_terminal` keep working
+(alias of `terminal`); after switching brand re-run `cutouts` and `render --force`.
+
+## Package
+
+```bash
+python -m src.cli --config episodes/<id>/config.yaml package <id> [--thumbs N] [--no-llm]
+```
+
+Runs automatically at the end of `run` and `render` (`package.enabled: true`). Outputs in `out/`:
+
+- `thumb_N_<layout>.jpg`: 3 distinct variants by default (YouTube's "Test & compare" takes up to 3;
+  `--thumbs 6` max), 1280x720, always under 2 MB (quality is lowered until it fits). Layouts:
+  `before_after` (split), `big_number` (figure + caption), `stamp` (two contrasting words) and
+  `hero` (rembg cut-out + headline). Images come from `raw/images` and the cached cut-outs
+  (heuristic: contrast, central subject, resolution, sharpness; SigLIP when available). Text is at
+  most 4 words per line, uses the brand font/colours/tag, and numbers or words that the script does
+  not contain are rejected. Each thumbnail is checked for contrast, minimum text size at 170 px
+  width, margins and tag overlap. `thumbs_sheet.png` is a contact sheet with 170 px previews;
+  `thumbs_report.json` records the origin of every image and the checks.
+- `titles.md`: 6-8 candidates (LLM under the brand manifesto and `title_style`, plus rule-based
+  ones) scored 0-100 (length, no shouted caps or exclamation marks, concrete number, fidelity to
+  the script) and a title/thumbnail pairing.
+- `description.txt`: hook, summary, chapters, credits, brand links and footer, hashtags. Chapters
+  use final-video time (the intro card length is added), start at 0:00, are at least 10 s long and
+  at least 3 (none when the video is too short). Credits are read from `out/licenses_audit.json` and
+  `raw/SOURCES.md` (author, source, licence; music generated or its licence).
+- Quality rules: a title number is accepted only when the script has that number next to the same
+  unit/noun (so "5-Day" is rejected when the script says "five spacewalks in eleven days");
+  vague titles are penalised; the hook and summary are whole sentences; 6-9 chapters are placed
+  at topic changes on the real video timeline and labelled from the script's own sentences (the
+  Whisper text is only used for timing); tags are search terms (proper nouns, recurring technical
+  pairs, LLM phrases checked against the script); the pinned comment restates the lesson.
+- `tags.txt`, `youtube_pack.md` (everything plus a pinned-comment idea), `package_report.json`.
+
+Without Ollama (or with `--no-llm`) the same files are produced by rules. Language = the script's
+language (`transcript.json`).
+
+## Validate and the build loop
+
+```bash
+python -m src.cli --config episodes/<ep>/config.yaml validate <ep> [--strict] [--json] [--only technical,audio,script,edit,visual,content,package] [--vlm]
+python -m src.cli --config episodes/<ep>/config.yaml build <ep> [--no-loop] [--max-iterations N] [--dry-run] [--only-safe] [--strict]
+```
+
+`validate` checks the finished episode (rule ids, thresholds and fixes: [QUALITY.md](QUALITY.md)) and
+writes `out/validation_report.json` and `.md`. Each finding has an id (`AUD-003`), a severity, the
+beat and time, a hint (`fix`, `polish`, `retime`, `audio`, `describe`...) and a `fix_action` the
+loop can execute, or `manual: true`. Exit code is non-zero only with `--strict` and errors.
+
+**Build loop.** `run`, `render` and `package` end by calling it; `build` also renders first:
+
+1. validate; stop when there are no errors and nothing automatic left;
+2. back up plan, `config.yaml` and report in `work/validate_loop/iter_N/`;
+3. apply the automatic, reversible fixes by priority (retime, music level, polish, transitions,
+   highlights, asset swaps, cards, package; `audio` only without `--only-safe`);
+4. re-render (only changed beats come from the render cache), validate again;
+5. repeat up to `validate.max_iterations` (3). It stops when a pass makes no progress, and a pass
+   that makes the validation score worse is undone from the backup.
+
+Every pass is logged in `work/validate_loop.jsonl` (iteration, rules fired, actions, score before and
+after); plan edits are also written to `work/fix_log.jsonl` with `"origin": "validator"`. The recorded
+voice is never modified, assets are never deleted. At the end you get what was fixed on its own and
+what is left for you (`MANUAL ...` lines with time and hint). `--dry-run` prints the fixes it would
+apply, `--no-loop` only renders/validates, `validate.loop: false` turns the loop off for `run`,
+`validate.enabled: false` turns the gate off. The dashboard shows a Validate box (iteration n/N,
+errors/warnings, fixes applied).
+
+Tests: `tests/test_validate_*.py`; `pytest -m "not heavy"` is what CI runs.
 
 ## Other commands
 

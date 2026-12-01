@@ -1,4 +1,4 @@
-# Psycho Astronaut — Plano de implementação e melhoria (v1)
+# videoMaker — Plano de implementação e melhoria (v1)
 
 Base: análise do código v0 em 2026-11-24. Regra geral: **manter estágios, CLI, estrutura de episódios e regras de licença**; corrigir e evoluir de forma incremental. Sem stubs/TODOs.
 

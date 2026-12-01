@@ -1,3 +1,3 @@
-"""Psycho Astronaut — Video Automation Pipeline."""
+"""videoMaker — local video automation pipeline."""
 
 __version__ = "0.1.0"

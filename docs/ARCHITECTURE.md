@@ -9,11 +9,15 @@
 | `index` | 2 Index (+ upscale, stabilize, letterbox) | `stage2_index_assets.py`, `upscale.py`, `stabilize.py`, `letterbox.py` | `work/local_assets.json`, `upscaled/`, `stabilized/` |
 | `semantic` | 2a Semantic index | `semantic_index.py`, `semantic.py` | `work/semantic_index.json/.npy`, `semantic/` |
 | `prefetch` | 2b Stock pool | `stage_prefetch.py` | `work/stock_pool.json`, `stock_cache/` |
-| `plan` | 3 Planner | `stage3_plan_scenes.py`, `semantic_planner.py`, `assignment.py`, `variety.py`, `callouts.py`, `transitions.py`, `polish.py`, `decision.py`, `decision_planner.py` (optional) | `work/scene_plan.json` |
+| `plan` | 3 Planner | `stage3_plan_scenes.py`, `semantic_planner.py`, `assignment.py`, `variety.py`, `callouts.py`, `transitions.py`, `polish.py`, `retime.py`, `decision.py`, `decision_planner.py` (optional) | `work/scene_plan.json` |
 | `fetch` | 4 Stock + audit | `stage4_fetch_stock.py`, `stock_video.py` | `out/licenses_audit.json` |
 | `cutouts` | 5 Cutouts | `stage5_cutouts.py`, `overlays.py`, `graphics.py` | `work/cutouts/`, `cutouts_manifest.json` |
 | `music` | 5b Music | `music.py`, `music_synth.py` | `work/music.wav`, `music.json`, `music_audit.json` |
 | `render` | 6 Render | `stage6_render.py` | `out/final_cut.mp4`, `timeline_summary.md`, `qa_report.json`, `work/render_cache/` |
+| `package` | 7 Package (after `run`/`render`, or `package <ep>`) | `package.py`, `thumbs.py` | `out/thumb_N_*.jpg`, `thumbs_sheet.png`, `thumbs_report.json`, `titles.md`, `description.txt`, `tags.txt`, `youtube_pack.md` |
+
+Channel identity lives in `brand.py` + `brands/*.yaml` (see `brands/README.md`); `theme.py`,
+`branding_sound.py`, `dashboard.py`, the planner prompt and `package.py` read the active profile.
 
 Other files in `work/`: `semantic_cache/` (LLM query rewrites), `semantic_debug.json`,
 `scene_plan.prev.json` (backup), `run_log.jsonl` (stage timings, read by the dashboard),
@@ -39,6 +43,7 @@ protected unless `--force`.
 | `emphasis` | Micro-punch at beat start |
 | `transition`, `transition_duration` | Join INTO this beat: `none`, `crossfade`, `dissolve`, `fadeblack`, `fadewhite`, `zoomin` (`smoothleft`/`slideleft`/`wipeleft` are accepted but rendered as `crossfade`) (+ glitch variants from the theme); overlap must stay below 40 % of the shorter neighbour |
 | `media_start`, `media_end`, `overlay_start` | Trims (seconds) |
+| `hold_diagram` | Split continuation of a diagram run: the right-panel diagram is unchanged from the previous beat (no entrance), only the left media changes (set by `polish`) |
 | `clip_audio`, `clip_audio_gain` | `off|on|duck` |
 | `overlay_mode: pip`, `pip_asset`, `pip_corner`, `pip_start`, `pip_delay` | Picture-in-picture |
 | `highlights`, `crop_region` | Diagram highlights; photo detail crop `[x,y,w,h]` |

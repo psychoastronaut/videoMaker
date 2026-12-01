@@ -1,4 +1,4 @@
-# Psycho Astronaut — estado do projeto (arquivo de contexto, 2026-11-25)
+# videoMaker — estado do projeto (arquivo de contexto, 2026-11-25)
 
 Resumo consolidado para retomar o trabalho sem o histórico da conversa. Detalhes de uso: `README.md`; configuração: `config/default.yaml`; planos antigos: `docs/IMPROVEMENT_PLAN.md` (v1, concluído) e `docs/IMPROVEMENT_PLAN_V2.md` (semântico, implementado).
 

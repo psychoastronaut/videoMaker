@@ -1,4 +1,4 @@
-"""CLI entry point for the Psycho Astronaut video pipeline."""
+"""CLI entry point for the videoMaker pipeline."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from src.common import (
 
 app = typer.Typer(
     name="videomaker",
-    help="Psycho Astronaut — Video Automation Pipeline",
+    help="videoMaker: local video automation pipeline",
     add_completion=False,
     no_args_is_help=True,
 )
@@ -52,6 +52,15 @@ def _main(
             console.print(f"[red]Config not found: {config}[/]")
             raise typer.Exit(1)
         os.environ[ENV_CONFIG] = str(config.resolve())
+
+
+def _brand_name() -> str:
+    from src import brand
+
+    try:
+        return str(brand.active().get("name") or "videoMaker")
+    except Exception:  # noqa: BLE001
+        return "videoMaker"
 
 
 def get_episode_dir(episode_id: str) -> Path:
@@ -354,20 +363,63 @@ def run(
     from_stage: str | None = typer.Option(
         None, "--from-stage", help="Skip every stage before this one (audio|transcribe|index|semantic|"
         "prefetch|plan|fetch|cutouts|music|render)"),
+    strict: bool = typer.Option(False, "--strict", help="Exit 1 if validation errors remain"),
 ) -> None:
     """Run the full pipeline; stages whose inputs did not change are skipped."""
     if from_stage is not None and from_stage not in STAGE_BY_KEY:
         console.print(f"[red]Unknown stage {from_stage!r}; use one of {', '.join(STAGE_BY_KEY)}[/]")
         raise typer.Exit(1)
     started = from_stage is None
-    console.print(Panel("[bold green]Psycho Astronaut Pipeline[/]",
+    console.print(Panel(f"[bold green]{_brand_name()} Pipeline[/]",
                         subtitle=f"Episode: {episode_id}"))
     for stage in STAGES:
         started = started or stage.key == from_stage
         if started:
             _run_stage(stage, episode_id, force=force)
     ep = get_episode_dir(episode_id)
+    _auto_package(episode_id)
     console.print(Panel("[bold green]Pipeline complete![/]", subtitle=f"Output: {ep / 'out'}"))
+    _auto_validate(episode_id, strict)
+
+
+def _auto_package(episode_id: str) -> None:
+    """Stage 7 (package) after run/render when ``package.enabled`` (default true)."""
+    try:
+        enabled = (load_config().get("package", {}) or {}).get("enabled", True)
+    except (OSError, ValueError):
+        enabled = True
+    if not enabled:
+        return
+    from src import package as package_mod
+
+    ep = get_episode_dir(episode_id)
+    console.print("[bold]Stage 7: Package (thumbnails, titles, description)[/]")
+    try:
+        package_mod.run(episode_id, ep / "work")
+    except Exception as e:  # noqa: BLE001 - packaging must never fail a finished render
+        console.print(f"  [yellow]package skipped: {type(e).__name__}: {e}[/]")
+
+
+def _auto_validate(episode_id: str, strict: bool = False, **kw: Any) -> None:
+    """Validation + closed fix loop after run/render/package (``validate.enabled``/``validate.loop``)."""
+    from src.validate import loop as vloop
+
+    try:
+        vcfg = load_config().get("validate", {}) or {}
+    except (OSError, ValueError):
+        vcfg = {}
+    if not vcfg.get("enabled", True):
+        return
+    console.print("[bold]Validate / build loop[/]")
+    try:
+        res = vloop.build(episode_id, render_first=False, loop=bool(vcfg.get("loop", True)),
+                          log=lambda m: console.print(f"  [dim]{m}[/]"), **kw)
+    except Exception as e:  # noqa: BLE001 - validation must never fail a finished render
+        console.print(f"  [yellow]validation skipped: {type(e).__name__}: {e}[/]")
+        return
+    console.print(res.text(), markup=False)
+    if (strict or vcfg.get("strict")) and res.report and res.report.errors:
+        raise typer.Exit(1)
 
 
 def _single(key: str, episode_id: str, **kwargs: Any) -> None:
@@ -569,7 +621,8 @@ def music(
 @app.command()
 def render(episode_id: str = typer.Argument(..., help="Episode ID"),
            draft: bool = typer.Option(False, "--draft", help="Fast low-res preview -> "
-                                      "out/draft.mp4 (640x360, x264 ultrafast, no transitions)")
+                                      "out/draft.mp4 (640x360, x264 ultrafast, no transitions)"),
+           strict: bool = typer.Option(False, "--strict", help="Exit 1 if validation errors remain")
            ) -> None:
     """Re-render from scene_plan.json (re-runs stages 4/5 if the plan changed). Unchanged beats
     come from work/render_cache, so editing one beat re-renders only that beat."""
@@ -581,6 +634,132 @@ def render(episode_id: str = typer.Argument(..., help="Episode ID"),
             console.print(f"  [dim]{stage.title}: {reason}[/]")
             _execute(stage, episode_id, ep / "work")
     _single("render", episode_id, draft=True) if draft else _single("render", episode_id)
+    if not draft:
+        _auto_package(episode_id)
+        _auto_validate(episode_id, strict)
+
+
+brand_app = typer.Typer(help="Brand profile tools (boot-card cache)", no_args_is_help=True)
+app.add_typer(brand_app, name="brand")
+
+
+@brand_app.command("render-cards")
+def brand_render_cards(force: bool = typer.Option(False, "--force", "-f",
+                                                  help="Re-render even if cached")) -> None:
+    """Pre-render the intro/outro cards (video + sound) of the active brand into the global cache
+    (~/.cache/videomaker/brand), so renders only concatenate them."""
+    import time as _t
+
+    from src import brand_cards
+    from src import stage6_render as r
+
+    s = r.RenderSettings.from_config(load_config())
+    if s.codec == "h264_nvenc" and not r.nvenc_usable():
+        s.codec = "libx264"
+    t0 = _t.time()
+    for c in brand_cards.render_cards(s, force=force):
+        console.print(f"  {c.kind}: {c.video} ({c.seconds:.2f}s, "
+                      f"{'cached' if c.cached else 'rendered'}, sound: {bool(c.audio)})")
+    console.print(f"  done in {_t.time() - t0:.1f}s")
+
+
+def _use_profile(profile: str | None) -> None:
+    if profile:
+        os.environ["VIDEOMAKER_BRAND"] = profile
+
+
+@brand_app.command("build")
+def brand_build(
+    only: str = typer.Option("", "--only", help="Comma list: avatar,logo,banner,social,cards"),
+    force: bool = typer.Option(False, "--force", "-f", help="Rebuild even if up to date"),
+    profile: str = typer.Option("", "--profile", "-p", help="Profile name or path (default: active)"),
+) -> None:
+    """Generate every brand asset (avatar, logo, banner, social preview, intro/outro cards) from the
+    profile into branding/<profile>/."""
+    from src import brand, brand_assets
+
+    _use_profile(profile)
+    b = brand.active()
+    kinds = [x.strip() for x in only.split(",") if x.strip()] or None
+    try:
+        res = brand_assets.build(b, kinds, force, log=lambda m: console.print(m))
+    except ValueError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from e
+    console.print(f"  {b.get('name')}: " + ", ".join(f"{k} {v}" for k, v in res.items())
+                  + f" -> {brand_assets.brand_dir(b)}")
+
+
+@brand_app.command("list")
+def brand_list() -> None:
+    """Profiles in brands/ and what exists in branding/<profile>/."""
+    from src import brand_assets
+
+    for r in brand_assets.listing():
+        miss = f" (missing: {', '.join(r['missing'])})" if r["missing"] else ""
+        console.print(f"  {r['profile']}: {len(r['files'])} files in {r['dir']}{miss}")
+
+
+@brand_app.command("path")
+def brand_path(profile: str = typer.Option("", "--profile", "-p")) -> None:
+    """Print the branding/<profile>/ folder of the active profile."""
+    from src import brand_assets
+
+    _use_profile(profile)
+    print(brand_assets.brand_dir())
+
+
+@brand_app.command("clear-cache")
+def brand_clear_cache(yes: bool = typer.Option(False, "--yes", "-y", help="No confirmation")
+                      ) -> None:
+    """Delete the stored intro/outro cards of the active profile (other assets stay)."""
+    from src import brand_assets, brand_cards
+
+    where = brand_assets.brand_dir()
+    if not yes and not typer.confirm(f"Delete intro/outro cards in {where}?"):
+        raise typer.Exit(1)
+    console.print(f"  removed {brand_cards.clear_cache()} file(s) from {where}")
+
+
+@app.command("package")
+def package_cmd(
+    episode_id: str = typer.Argument(..., help="Episode ID"),
+    thumbs: int = typer.Option(3, "--thumbs", min=1, max=6,
+                               help="Thumbnail variants (YouTube Test & compare takes up to 3)"),
+    no_llm: bool = typer.Option(False, "--no-llm", help="Rules only (no Ollama)"),
+    strict: bool = typer.Option(False, "--strict", help="Exit 1 if validation errors remain"),
+) -> None:
+    """Stage 7: thumbnails, title candidates, chapters/credits description and tags in out/."""
+    from src import package as package_mod
+
+    ep = get_episode_dir(episode_id)
+    package_mod.run(episode_id, ep / "work", thumbs_n=thumbs, use_llm=False if no_llm else None)
+    _auto_validate(episode_id, strict)
+
+
+@app.command()
+def build(
+    episode_id: str = typer.Argument(..., help="Episode ID"),
+    no_loop: bool = typer.Option(False, "--no-loop", help="Render + validate only, no corrections"),
+    max_iterations: int | None = typer.Option(None, "--max-iterations", min=1,
+                                              help="Cap on fix iterations (validate.max_iterations)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show the corrections it would apply"),
+    only_safe: bool = typer.Option(False, "--only-safe", help="Skip fixes that redo the voice chain"),
+    strict: bool = typer.Option(False, "--strict", help="Exit 1 if errors remain"),
+) -> None:
+    """Closed loop: render -> validate -> apply safe automatic fixes -> re-render, until clean
+    (docs/USAGE.md, Build loop). Never touches the recorded voice; backups in work/validate_loop/."""
+    from src.validate import loop as vloop
+
+    get_episode_dir(episode_id)
+    res = vloop.build(episode_id, loop=not no_loop, max_iterations=max_iterations, dry_run=dry_run,
+                      only_safe=only_safe, log=lambda m: console.print(f"  [dim]{m}[/]"))
+    console.print(res.text(), markup=False)
+    for a in res.planned:
+        console.print(f"  would apply {a['action']} {({k: v for k, v in a.items() if k not in ('action',)})}",
+                      markup=False)
+    if strict and res.report and res.report.errors:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -595,6 +774,23 @@ def polish(
     get_episode_dir(episode_id)
     try:
         polish_mod.run(episode_id, dry_run=dry_run)
+    except FileNotFoundError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from e
+
+
+@app.command()
+def retime(
+    episode_id: str = typer.Argument(..., help="Episode ID"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Write the report only, keep the plan"),
+) -> None:
+    """Re-transcribe the current voice and move the existing plan onto the new timings
+    (same script, new take or new voice chain). Writes work/retime_report.json."""
+    from src import retime as retime_mod
+
+    get_episode_dir(episode_id)
+    try:
+        retime_mod.run(episode_id, dry_run=dry_run)
     except FileNotFoundError as e:
         console.print(f"[red]{e}[/]")
         raise typer.Exit(1) from e
@@ -634,6 +830,37 @@ def fix(
 
 
 @app.command()
+def validate(
+    episode_id: str = typer.Argument(..., help="Episode ID"),
+    strict: bool = typer.Option(False, "--strict", help="Exit 1 when there are errors"),
+    json_out: bool = typer.Option(False, "--json", help="Print the report as JSON"),
+    only: str | None = typer.Option(None, "--only", help="Comma list of areas: technical,audio,"
+                                    "script,edit,visual,content,package"),
+    vlm: bool = typer.Option(False, "--vlm", help="Also ask the local VLM (qwen2.5vl:3b) for burned-in text"),
+) -> None:
+    """Quality validators on the finished episode (docs/QUALITY.md); writes out/validation_report.*."""
+    from src import validate as val
+    from src.validate import report as vreport
+
+    ep = get_episode_dir(episode_id)
+    areas = [a.strip() for a in only.split(",")] if only else None
+    bad = [a for a in (areas or []) if a not in val.AREAS]
+    if bad:
+        console.print(f"[red]Unknown area {bad}; use {', '.join(val.AREAS)}[/]")
+        raise typer.Exit(2)
+    rep = val.run_validation(ep, load_config(), areas, vlm=vlm)
+    vreport.write(rep, ep / "out")
+    if json_out:
+        typer.echo(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        console.print(f"[bold]Validate:[/] {vreport.summary(rep)}")
+        for f in rep.errors + rep.warns:
+            console.print(f"  {f.id} {f.message}\n      -> {f.hint}", markup=False)
+    if strict and rep.errors:
+        raise typer.Exit(1)
+
+
+@app.command()
 def create_demo(
     episode_id: str = typer.Argument("ep-demo", help="Episode ID for the demo"),
 ) -> None:
@@ -652,7 +879,7 @@ def create_demo(
 def new(
     episode_id: str | None = typer.Argument(None, help="New episode ID (folder under episodes/)"),
     template: str = typer.Option("blank", "--template", "-t", help="blank | tutorial | diy"),
-    theme: str = typer.Option("psycho_terminal", "--theme", help="Theme written to config.yaml"),
+    theme: str = typer.Option("terminal", "--theme", help="Theme written to config.yaml (terminal | classic)"),
     stock: bool = typer.Option(True, "--stock/--no-stock", help="stock_media.enabled in config.yaml"),
     from_ep: str | None = typer.Option(None, "--from", help="Copy config.yaml from another episode"),
     force: bool = typer.Option(False, "--force", help="Fill in missing files of an existing folder"),
@@ -751,7 +978,7 @@ def inspect(episode_id: str, stage: str = typer.Argument("plan", help="Stage to 
 @app.command()
 def dashboard(
     episode_id: str = typer.Argument(..., help="Episode ID"),
-    theme: str = typer.Option("slate", "--theme", help="slate | psycho"),
+    theme: str = typer.Option("slate", "--theme", help="slate | terminal (alias: psycho)"),
     replay: bool = typer.Option(False, "--replay", help="Animate a finished run (for screen recording)"),
     speed: float = typer.Option(1.0, "--speed", min=0.1, help="Replay speed multiplier"),
     follow: bool = typer.Option(False, "--follow", help="Follow a running `run`/`render` (polls files)"),
@@ -771,7 +998,7 @@ def dashboard(
     from src import dashboard as dash
 
     if theme not in dash.THEMES:
-        console.print(f"[red]Unknown theme {theme!r} (slate|psycho)[/]")
+        console.print(f"[red]Unknown theme {theme!r} (slate|terminal|psycho)[/]")
         raise typer.Exit(1)
     th = dash.THEMES[theme]
     if preview not in dash.PREVIEW_MODES:

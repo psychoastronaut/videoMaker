@@ -8,5 +8,7 @@ Initial public release.
   stock fetch with license audit, rembg cut-outs, FFmpeg render with cache and QA gate.
 - Global asset assignment, reuse variety (crops, segments, highlights), template mix and callouts.
 - Real-ESRGAN upscaling, vidstab stabilization, letterbox detection.
-- `psycho_terminal` theme (CRT, boot intro/outro, glitch transitions).
+- `terminal` theme (CRT, boot intro/outro, glitch transitions; `psycho_terminal` stays as an alias).
+- Brand profiles (`brands/*.yaml`, `brand:` in the config, env `VIDEOMAKER_BRAND`): channel identity out of the code.
+- Stage 7 `package`: thumbnails (3 variants), title candidates, chapters/credits description, tags.
 - Terminal dashboard (`--run`, `--follow`, `--replay`, `--snapshot`), `new` scaffolding, `render --draft`.

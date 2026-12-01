@@ -1,13 +1,17 @@
-# Psycho Astronaut: local video pipeline
+# videoMaker: local video pipeline
 
 **Voice-over in, edited 1080p cut out. Fully local, no cloud, CC0/public-domain media.**
 
-Psycho Astronaut is an open-source, command-line pipeline that turns a narration plus a folder of
+videoMaker is an open-source, command-line pipeline that turns a narration plus a folder of
 footage, photos and diagrams into a finished engineering-style YouTube video (brisk cuts,
 schematics for invisible mechanics, cut-outs with short labels, punch-ins on failures).
 Transcription, planning, matching and rendering all run on your machine: faster-whisper, Ollama,
 SigLIP2, rembg and FFmpeg. Stock media is optional and limited to CC0/public-domain sources by
 default, with a license audit for every download.
+
+Your channel identity (name, links, colours, intro/outro texts, thumbnail tag, title style) is a
+**brand profile** in `brands/*.yaml`; the repository ships a neutral `default` profile. Copy it,
+edit it, and point your episodes at it (see [Brand profiles](#brand-profiles)).
 
 ![Terminal dashboard running the Hubble example](docs/img/hubble-run.gif)
 
@@ -30,12 +34,13 @@ voiceover ─▶ 0 voice ─▶ 1 transcribe ─▶ 2 index ─▶ 3 plan ─▶
 | 1 Transcribe | faster-whisper (CUDA, CPU fallback) with word timestamps and pause-based cut points |
 | 2 Index | ffprobe + sidecar `.txt` hints; semantic index (SigLIP2, or Ollama `qwen2.5vl` + `nomic-embed-text`); optional Real-ESRGAN upscale of small photos; vidstab stabilization of shaky clips; letterbox (black bar) detection and crop |
 | 3 Plan | Deterministic cuts on pauses + a local LLM (Ollama, JSON-schema output, blocks of 5 beats) that picks templates, styles, callouts and assets; global asset assignment with reuse caps; falls back to a deterministic planner per block |
-| 4 Stock | Optional free stock (NASA, Wikimedia Commons, Openverse CC0/PDM, Internet Archive, Smithsonian; Pexels/Pixabay with a key) with visual verification and `licenses_audit.json` |
+| 4 Stock | Optional free stock (NASA, Wikimedia Commons, Openverse CC0/PDM, Internet Archive, Smithsonian; Pexels/Pixabay with a key) with visual verification and `licenses_audit.json`; beats with no media get a static card, or an animated ManimGX card when `[manim]` is installed |
 | 5 Cutouts | rembg (`birefnet-general-lite`, fallback isnet/u2net), alpha clean-up, quality gate that swaps a bad cut-out for a framed card; badges and lower-thirds |
 | 5b Music | Background track under the voice: your own `raw/music/*`, `assets/music/*`, CC0/PD search (Openverse, Internet Archive, Commons; never CC-BY) or a built-in procedural synthesizer (original, no licence risk); ducked under the voice with a smooth gain curve at render, licence in `licenses_audit.json` |
 | 6 Render | One FFmpeg encode per beat (cached), xfade transitions, perspective-warp camera moves, NVENC with x264 fallback, 2-pass loudnorm, QA gate, `--draft` preview |
 | Fix mode | `fix <ep> "instruction"` (PT/EN) edits the plan through a local LLM with diff, confirmation, undo and a before/after sheet; `--interactive`, `--review` (VLM burned-text / mismatch check); see docs/USAGE.md |
-| Polish | `polish <ep> [--dry-run]` applies editing rules to the plan (no sideways transitions, diagram reading time, minimum beat length, no repeats in the ending, purposeful overlays); also runs after `plan`; see docs/USAGE.md |
+| Retime | `retime <ep> [--dry-run]` re-transcribes the current voice and moves the existing plan onto the new timings (same script, new take/voice chain); see docs/USAGE.md |
+| Polish | `polish <ep> [--dry-run]` applies editing rules to the plan (no sideways transitions, diagram reading time (diagram runs: fixed diagram, changing left media), minimum beat length, no repeats in the ending, purposeful overlays); also runs after `plan`; see docs/USAGE.md |
 | Decision planner | Optional (`plan --planner decision|hybrid`, `llm.planner`): a Jev-style decision model (`nimble`, `tev1`, Ollama `/v1/systemone`) rates assets/style/template/transition from text descriptions; `describe <ep>` writes missing descriptions with a VLM; `eval-plan <ep>` scores a plan against `raw/scene_map.json`; see docs/USAGE.md |
 | Dashboard | `dashboard` draws a live "AGENT PIPELINE" TUI (rich + PIL): stage state, GPU/VRAM, template mix, frame preview; can record or snapshot |
 | `new` | Scaffolds an episode folder with a lean config, checklist and a documented sidecar template |
@@ -49,7 +54,8 @@ voiceover ─▶ 0 voice ─▶ 1 transcribe ─▶ 2 index ─▶ 3 plan ─▶
   `qwen2.5vl:3b` and `nomic-embed-text`
 - GPU with 8-12 GB VRAM recommended (developed on an RTX 3060 12 GB). CPU works but is slow
 - Optional extras: `[semantic]` (torch, transformers, scenedetect, opencv: SigLIP2 backend),
-  `[upscale]` (torch, spandrel, einops: Real-ESRGAN)
+  `[upscale]` (torch, spandrel, einops: Real-ESRGAN), `[manim]` (ManimGX: animated fallback
+  title cards; needs Python 3.13+)
 
 ## Install
 
@@ -133,6 +139,48 @@ Episode creation templates for `new`: `blank`, `tutorial` (screen recordings), `
 
 Model weights keep their own licenses; verify them for your use.
 
+## Brand profiles
+
+Nothing channel-specific is hard-coded. `brands/default.yaml` is neutral ("Your Channel", no links,
+generic terminal palette). To make it yours:
+
+```bash
+cp brands/default.yaml brands/mychannel.yaml     # edit name, links, colours, texts, manifesto...
+# episodes/<id>/config.yaml
+#   brand: mychannel
+# or per run: VIDEOMAKER_BRAND=mychannel python -m src.cli ...
+```
+
+Generated assets (avatar, logo, banner, social preview, intro/outro) go to `branding/<profile>/` with
+`python -m src.cli brand build`; edit the profile (`brands/`), not the assets (`branding/`).
+Personal profiles are git-ignored (`brands/*` except `default.yaml` and the README), so they never
+end up in a fork. Every field is documented in [brands/README.md](brands/README.md).
+
+## Quality gate and build loop
+
+After every `run`/`render`/`package` the episode is validated (72 rules in 7 areas: final file, audio,
+script vs voice, editing, visual, content/licences, publication pack) and a closed loop applies the
+safe automatic fixes and re-renders only what changed, until there are no errors:
+
+```bash
+python -m src.cli --config episodes/<ep>/config.yaml validate <ep> [--strict] [--json] [--only audio,edit]
+python -m src.cli --config episodes/<ep>/config.yaml build <ep> [--no-loop] [--max-iterations N] [--dry-run] [--only-safe]
+```
+
+Reports: `out/validation_report.md` / `.json`; loop log: `work/validate_loop.jsonl`. Things only a
+human can fix (a retake in the recording, a missing licence) are listed with time and hint. All
+rules, thresholds and fix actions: [docs/QUALITY.md](docs/QUALITY.md). CI (`.github/workflows/ci.yml`)
+runs ruff and pytest.
+
+## Package (YouTube pack)
+
+`python -m src.cli --config episodes/<id>/config.yaml package <id>` (also run automatically at the
+end of `run` and `render`) writes into `out/`: 3 thumbnail variants (1280x720 JPG < 2 MB, plus
+`thumbs_sheet.png` and `thumbs_report.json`), `titles.md` (scored candidates and a title/thumbnail
+pairing), `description.txt` (hook, summary, chapters, automatic credits, links), `tags.txt` and
+`youtube_pack.md`. The local LLM writes the copy using your brand's manifesto and title style; a
+rule-based fallback runs without Ollama. See [docs/USAGE.md](docs/USAGE.md#package).
+
 ## Roadmap
 
 - Better asset matching (more labelled episodes, stronger rerank)
@@ -148,6 +196,6 @@ See [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md). Docs: [USAGE](docs/USAGE.md) |
 
 ## Support
 
-If the pipeline helped you, you can buy me a coffee:
+The pipeline was built for the Psycho Astronaut channel and open-sourced from there. If the pipeline helped you, you can buy me a coffee:
 
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=flat&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/rodrigomcaq)
