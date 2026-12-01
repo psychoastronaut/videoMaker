@@ -187,13 +187,26 @@ def logo(b: dict[str, Any], height: int = 440) -> Image.Image:
                                  art_palette(b), height, _font_path(b))
 
 
+def art_subjects(b: dict[str, Any]) -> dict[str, Image.Image]:
+    """Cut-outs from the profile's ``art:`` map (roles astronaut / hero / object -> PNG path)."""
+    out: dict[str, Image.Image] = {}
+    for role, ref in ((b.get("art") or {}).items()):
+        p = Path(str(ref)).expanduser()
+        p = p if p.is_absolute() else PROJECT_ROOT / p
+        try:
+            out[str(role)] = Image.open(p).convert("RGBA")
+        except (OSError, ValueError):
+            continue
+    return out
+
+
 def banner(b: dict[str, Any]) -> Image.Image:
     """2048x1152 synthwave scene; the lockup is inside the 1235x338 safe area."""
     from src import brand_art
 
     return brand_art.render_banner(str(b.get("name", "")), str(b.get("tagline") or ""),
-                                   art_palette(b), (2048, 1152), True, _font_path(b)
-                                   ).convert("RGB")
+                                   art_palette(b), (2048, 1152), True, _font_path(b),
+                                   art_subjects(b)).convert("RGB")
 
 
 def social(b: dict[str, Any]) -> Image.Image:
@@ -211,8 +224,14 @@ def social(b: dict[str, Any]) -> Image.Image:
     if wm.width > 760:
         wm = wm.resize((760, round(wm.height * 760 / wm.width)), Image.LANCZOS)
     img.alpha_composite(wm, (50, (H - wm.height) // 2))
-    mk = brand_art.render_mark(430, p, _prompt(b))
-    img.alpha_composite(mk, (W - 430 - 50, (H - 430) // 2))
+    subj = art_subjects(b)
+    if subj.get("astronaut") is not None:
+        img = brand_art._place(img, subj["astronaut"], W - 250, H * 0.54, 470, 12, p["accent"])
+        mk = brand_art.render_mark(150, p, _prompt(b))
+        img.alpha_composite(mk, (50, 36))
+    else:
+        mk = brand_art.render_mark(430, p, _prompt(b))
+        img.alpha_composite(mk, (W - 430 - 50, (H - 430) // 2))
     return brand_art._finish(img.convert("RGB"), seed=9, scan=0.12, vig=0.45, grain=4.5, chroma=2)
 
 

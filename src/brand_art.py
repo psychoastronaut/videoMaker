@@ -481,13 +481,79 @@ def render_avatar(pal: dict | None = None, size: int = 800, prompt: str = ">_") 
     return _finish(out, seed=2, scan=0.10, vig=0.5, grain=4.0, chroma=1)
 
 
+def _place(img: Image.Image, cut: Image.Image, cx: float, cy: float, height: int, angle: float,
+           color: RGB, label: str = "", pal: dict | None = None, flip: bool = False,
+           fade_bottom: float = 0.0, label_left: bool = False) -> Image.Image:
+    """Rim-lit cut-out floating at (cx, cy), rotated, with a HUD leader label. Returns RGBA."""
+    from src import thumb_style
+
+    cut = cut.convert("RGBA")
+    bb = cut.getchannel("A").point(lambda v: 255 if v > 8 else 0).getbbox()
+    if bb:
+        cut = cut.crop(bb)
+    if flip:
+        cut = cut.transpose(Image.FLIP_LEFT_RIGHT)
+    cut = thumb_style.fit(cut, int(height * 1.6), height)
+    if fade_bottom:  # a hard photo crop at the bottom dissolves into the scene
+        a = np.asarray(cut.getchannel("A"), dtype=np.float32)
+        n = max(int(cut.height * fade_bottom), 1)
+        a[-n:] *= np.linspace(1, 0, n)[:, None]
+        cut.putalpha(Image.fromarray(a.astype("uint8")))
+    lit = thumb_style.rim_light(cut, color)
+    lit = lit.rotate(angle, expand=True, resample=Image.BICUBIC)
+    img = img.convert("RGBA")
+    x, y = int(cx - lit.width / 2), int(cy - lit.height / 2)
+    shadow = Image.new("RGBA", lit.size, (0, 0, 0, 0))
+    shadow.putalpha(lit.getchannel("A").point(lambda v: int(v * 0.55)))
+    img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(18)), (x + 14, y + 22))
+    img.alpha_composite(lit, (x, y))
+    if label and pal:
+        d = ImageDraw.Draw(img)
+        f = _font(22)
+        sx = -1 if label_left else 1
+        lx = x + lit.width * (0.10 if label_left else 0.82)
+        ly = y + lit.height * 0.10
+        tw = d.textlength(label, font=f)
+        end = lx + sx * (tw + 12)
+        d.line([(lx - sx * 26, ly + 26), (lx, ly), (end, ly)], fill=pal["secondary"] + (255,), width=2)
+        d.ellipse([lx - sx * 26 - 7, ly + 19, lx - sx * 26 + 7, ly + 33], outline=pal["accent"] + (255,),
+                  width=3)
+        d.text((min(lx, end) + 6, ly - 28), label, font=f, fill=pal["secondary"] + (255,))
+    return img
+
+
+def _orbits(size: tuple[int, int], pal: dict[str, RGB]) -> Image.Image:
+    """Thin dashed orbit ellipses with glowing nodes, glowed (RGB, screen-blend)."""
+    W, H = size
+    layer = Image.new("RGB", size, (0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    for (cx, cy, rx, ry, col, a0) in ((0.55, 0.62, 0.62, 0.20, pal["secondary"], 200),
+                                      (0.50, 0.58, 0.48, 0.30, pal["accent"], 20)):
+        box = [W * (cx - rx), H * (cy - ry), W * (cx + rx), H * (cy + ry)]
+        for k in range(0, 360, 6):
+            d.arc(box, a0 + k, a0 + k + 3, fill=_mix((0, 0, 0), col, 0.7), width=2)
+        for ang in (a0 + 40, a0 + 190):
+            t = np.radians(ang)
+            x, y = W * cx + W * rx * np.cos(t), H * cy + H * ry * np.sin(t)
+            d.ellipse([x - 7, y - 7, x + 7, y + 7], fill=col)
+    return _glow(layer, ((2, 1.0), (9, 0.8), (22, 0.5)))
+
+
 def render_banner(name: str, tagline: str = "", pal: dict | None = None,
                   size: tuple[int, int] = (2048, 1152), panels: bool = True,
-                  font_path: str | None = None) -> Image.Image:
-    """YouTube banner: full-bleed synthwave scene; the lockup stays inside the 1235x338 safe area."""
+                  font_path: str | None = None, subjects: dict[str, Image.Image] | None = None
+                  ) -> Image.Image:
+    """YouTube banner: full-bleed synthwave scene; the lockup stays inside the 1235x338 safe area.
+
+    ``subjects`` (optional RGBA cut-outs keyed astronaut / hero / object) float around the lockup,
+    rim-lit in the palette, over dashed orbit paths."""
     p = palette(pal)
     W, H = size
     img = _backdrop(size, p, seed=17, planet=True, floor=True).convert("RGBA")
+    subjects = subjects or {}
+    if subjects:
+        img = _screen(img, _orbits(size, p)).convert("RGBA")
+        panels = False
     if panels:
         a = _terminal_panel(520, 232, "pipeline.log", [
             ("ok", "[ OK ] transcribe   4.5s"), ("ok", "[ OK ] index        45 assets"),
@@ -498,6 +564,18 @@ def render_banner(name: str, tagline: str = "", pal: dict | None = None,
             ("dim", "cloud 0")], p)
         img.alpha_composite(a, (int(W * 0.035), int(H * 0.06)))
         img.alpha_composite(b, (int(W * 0.80), int(H * 0.77)))
+    if subjects.get("hero") is not None:
+        img = _place(img, subjects["hero"], W * 0.915, H * 0.50, 600, -16, p["secondary"],
+                     "OBJ_01 // HST", p, fade_bottom=0.22)
+    if subjects.get("object") is not None:
+        img = _place(img, subjects["object"], W * 0.70, H * 0.88, 210, 8, p["primary"],
+                     "PRIMARY MIRROR", p, label_left=True)
+    if subjects.get("astronaut") is not None:
+        img = _place(img, subjects["astronaut"], W * 0.115, H * 0.56, 560, 14, p["accent"],
+                     "EVA // 01", p)
+        a = _terminal_panel(440, 150, "status", [("ok", "[ OK ] voice chain"),
+                                                  ("run", "[RUN] render  NVENC")], p)
+        img.alpha_composite(a, (int(W * 0.03), int(H * 0.05)))
     # lockup inside the safe area (x 406..1641, y 407..745)
     safe_w, safe_h = 1235, 338
     logo = render_logo(name, tagline, p, height=safe_h - 6, font_path=font_path)
