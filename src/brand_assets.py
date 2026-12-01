@@ -215,7 +215,14 @@ def social(b: dict[str, Any]) -> Image.Image:
 
     W, H = 1280, 640
     p = brand_art.palette(art_palette(b))
-    img = brand_art._backdrop((W, H), p, seed=23, planet=True, floor=True).convert("RGBA")
+    subj = art_subjects(b)
+    if subj:
+        img = brand_art._backdrop((W, H), p, seed=23, planet=True, floor=True).convert("RGBA")
+    else:  # channel-identity scene (method rail, field, hazard tape)
+        from src import brand_scene
+
+        img = brand_art._backdrop((W, H), p, seed=23, planet=False, floor=False).convert("RGBA")
+        img = brand_scene.compose((W, H), p, compact=True).apply(img)
     parts = str(b.get("name", "")).split()
     first, second = (parts[0], " ".join(parts[1:])) if len(parts) > 1 else ("", parts[0] if parts
                                                                             else "")
@@ -223,12 +230,14 @@ def social(b: dict[str, Any]) -> Image.Image:
                                    _font_path(b))
     if wm.width > 760:
         wm = wm.resize((760, round(wm.height * 760 / wm.width)), Image.LANCZOS)
-    img.alpha_composite(wm, (50, (H - wm.height) // 2))
-    subj = art_subjects(b)
+    img.alpha_composite(wm, (50, (H - wm.height) // 2 + (40 if not subj else 0)))
     if subj.get("astronaut") is not None:
         img = brand_art._place(img, subj["astronaut"], W - 250, H * 0.54, 470, 12, p["accent"])
         mk = brand_art.render_mark(150, p, _prompt(b))
         img.alpha_composite(mk, (50, 36))
+    elif not subj:
+        mk = brand_art.render_mark(150, p, _prompt(b))
+        img.alpha_composite(mk, (50, 96))
     else:
         mk = brand_art.render_mark(430, p, _prompt(b))
         img.alpha_composite(mk, (W - 430 - 50, (H - 430) // 2))

@@ -549,8 +549,20 @@ def render_banner(name: str, tagline: str = "", pal: dict | None = None,
     rim-lit in the palette, over dashed orbit paths."""
     p = palette(pal)
     W, H = size
-    img = _backdrop(size, p, seed=17, planet=True, floor=True).convert("RGBA")
     subjects = subjects or {}
+    if not subjects:  # channel-theme scene: Wi-Fi radar, device nodes, scope, post-mortem log
+        from src import brand_scene
+
+        img = _backdrop(size, p, seed=17, planet=False, floor=False).convert("RGBA")
+        img = brand_scene.compose(size, p).apply(img)
+        pm = _terminal_panel(700, 150, "postmortem.log", [
+            ("dim", "hypothesis  this should work"),
+            ("acc", "result      it did not"),
+            ("ok", "lesson      logged.  cost: $0")], p)
+        img.alpha_composite(pm, ((W - pm.width) // 2, int(H * 0.14)))
+        panels = False
+    else:
+        img = _backdrop(size, p, seed=17, planet=True, floor=True).convert("RGBA")
     if subjects:
         img = _screen(img, _orbits(size, p)).convert("RGBA")
         panels = False
