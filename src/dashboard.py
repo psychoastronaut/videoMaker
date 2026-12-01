@@ -69,11 +69,39 @@ THEMES = {
         "slate", (43, 47, 58), (201, 209, 224), (122, 131, 150),
         ((232, 161, 90), (111, 168, 255), (242, 143, 189)),
         (143, 209, 143), (255, 213, 107), (255, 107, 107)),
-    "psycho": Theme(
-        "psycho", (0, 3, 8), (200, 255, 215), (0, 130, 40),
-        ((0, 255, 65), (0, 255, 249), (255, 0, 255)),
-        (0, 255, 65), (0, 255, 249), (255, 0, 255)),
+    "terminal": Theme(
+        "terminal", (6, 10, 16), (200, 255, 225), (0, 120, 71),
+        ((0, 220, 130), (80, 200, 255), (255, 170, 0)),
+        (0, 220, 130), (80, 200, 255), (255, 170, 0)),
 }
+THEMES["psycho"] = THEMES["terminal"]   # legacy alias
+
+
+def brand_theme(b: dict[str, Any] | None = None) -> Theme:
+    """Terminal theme coloured with the brand palette (falls back to the static one)."""
+    from src import brand as brandmod
+
+    try:
+        b = b or brandmod.active()
+        c = b.get("colors", {}) or {}
+        bg = brandmod.to_rgb(c.get("bg"), THEMES["terminal"].bg)
+        p = brandmod.to_rgb(c.get("primary"), THEMES["terminal"].ok)
+        s = brandmod.to_rgb(c.get("secondary"), THEMES["terminal"].run)
+        a = brandmod.to_rgb(c.get("accent"), THEMES["terminal"].err)
+        fg = tuple(round(p[i] + (255 - p[i]) * 0.78) for i in range(3))
+        dim = tuple(round(p[i] * 0.55) for i in range(3))
+        return Theme("terminal", bg, fg, dim, (p, s, a), p, s, a)  # type: ignore[arg-type]
+    except Exception:  # noqa: BLE001
+        return THEMES["terminal"]
+
+
+def _brand_title() -> str:
+    from src import brand as brandmod
+
+    try:
+        return str(brandmod.active().get("dashboard_title") or "AGENT PIPELINE")
+    except Exception:  # noqa: BLE001
+        return "AGENT PIPELINE"
 
 
 def terminal_theme(t: Theme) -> TerminalTheme:
@@ -98,6 +126,9 @@ LOG_STAGE = {"audio": 0, "transcribe": 1, "index": 2, "semantic": 2, "prefetch":
 NB = 5  # planner block size
 
 
+VALIDATE_INFO: dict[str, dict[str, Any]] = {}   # ep_id -> {"report", "loop"} for the Validate box
+
+
 def _rj(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -120,6 +151,8 @@ class Data:
     transcript: dict[str, Any] = field(default_factory=dict)
     sem: dict[str, Any] = field(default_factory=dict)
     planner_model: str = ""
+    validate: dict[str, Any] = field(default_factory=dict)
+    vloop: list[dict[str, Any]] = field(default_factory=list)
     mtimes: dict[str, float] = field(default_factory=dict)
 
     @property
@@ -148,6 +181,13 @@ def load_data(ep: Path, ep_id: str, cfg: dict[str, Any] | None = None) -> Data:
     if d.audit is None:
         d.audit = _rj(ep / "out" / "licenses_audit.json")
     d.transcript = _rj(w / "transcript.json") or {}
+    d.validate = _rj(ep / "out" / "validation_report.json") or {}
+    try:
+        d.vloop = [json.loads(x) for x in (w / "validate_loop.jsonl").read_text("utf-8").splitlines()
+                   if x.strip()]
+    except (OSError, ValueError):
+        d.vloop = []
+    VALIDATE_INFO[ep_id] = {"report": d.validate, "loop": d.vloop}
     d.sem = _rj(w / "semantic_index.json") or {}
     if cfg:
         llm = cfg.get("llm") or cfg.get("planner") or {}
@@ -815,6 +855,36 @@ def _mix_panel(v: View, theme: Theme, w: int, h: int) -> Panel:
                  box=box.ROUNDED, border_style=theme.c(accent), padding=(0, 1), height=h, style=theme.base)
 
 
+def _validate_panel(v: View, theme: Theme, w: int, h: int) -> Panel:
+    accent = theme.accents[1]
+    info = VALIDATE_INFO.get(v.ep_id) or {}
+    rep, lp = info.get("report") or {}, info.get("loop") or []
+    rows: list[Any] = []
+    dim, fg = theme.c(theme.dim), theme.c(theme.fg)
+    if not rep:
+        rows.append(Text("not validated yet", style=dim))
+    else:
+        errs, warns = int(rep.get("errors", 0)), int(rep.get("warnings", 0))
+        last = lp[-1] if lp else None
+        it = f"iter {last['iteration']}/{last['max']}" if last else "iter 0/-"
+        t = Text(no_wrap=True, overflow="ellipsis")
+        t.append(f"{it}  ", style=fg)
+        t.append(f"{errs} err", style=theme.c(theme.err if errs else theme.ok))
+        t.append(f"  {warns} warn", style=dim)
+        rows.append(t)
+        ids = sorted({f["id"] for f in rep.get("findings", []) if f["severity"] == "error"})
+        rows.append(Text(("errors: " + " ".join(ids)) if ids else "no errors", style=fg, no_wrap=True,
+                         overflow="ellipsis"))
+        acts: Counter = Counter(a.get("action", "?") for e in lp for a in e.get("actions", []))
+        rows.append(Text("fixes: " + (", ".join(f"{k} x{n}" for k, n in acts.most_common(3)) or "-"),
+                         style=dim, no_wrap=True, overflow="ellipsis"))
+        if last:
+            rows.append(Text(f"{last.get('outcome', '')}  score {last.get('score_before')}->"
+                             f"{last.get('score_after')}", style=dim, no_wrap=True, overflow="ellipsis"))
+    return Panel(Group(*rows[: max(h - 2, 1)]), title=_title("VALIDATE", accent, theme), title_align="left",
+                 box=box.ROUNDED, border_style=theme.c(accent), padding=(0, 1), height=h, style=theme.base)
+
+
 def _short(s: str) -> str:
     for p in ("clip_clip_", "clip_", "schematic_", "image_", "stock_"):
         if s.startswith(p):
@@ -890,10 +960,12 @@ def render(v: View, theme: Theme, width: int, height: int) -> Styled:
     beats_h = 8 if main_h <= 40 else 10
     prev_h = max(main_h - mix_h - beats_h, 16)
     beats_h = main_h - mix_h - prev_h
-    gpu_w = right_w * 2 // 5
+    gpu_w = right_w // 3
+    val_w = right_w // 3
     mixrow = Layout()
     mixrow.split_row(Layout(_gpu_panel(theme, gpu_w, mix_h), size=gpu_w),
-                     Layout(_mix_panel(v, theme, right_w - gpu_w, mix_h)))
+                     Layout(_mix_panel(v, theme, right_w - gpu_w - val_w, mix_h)),
+                     Layout(_validate_panel(v, theme, val_w, mix_h), size=val_w))
     right = Layout()
     right.split_column(Layout(_preview_panel(v, theme, right_w, prev_h), size=prev_h),
                        Layout(mixrow, size=mix_h),
@@ -901,7 +973,7 @@ def render(v: View, theme: Theme, width: int, height: int) -> Styled:
     main = Layout()
     main.split_row(Layout(left, size=left_w), Layout(right))
     head = Text(no_wrap=True, overflow="ellipsis")
-    head.append(" AGENT PIPELINE ", style=f"bold {theme.c(theme.bg)} on {theme.c(theme.accents[0])}")
+    head.append(f" {_brand_title()} ", style=f"bold {theme.c(theme.bg)} on {theme.c(theme.accents[0])}")
     head.append(f"  {v.ep_id}", style=f"bold {theme.c(theme.accents[1])}")
     head.append(f"   {sum(s.status == 'done' for s in v.stages)}/{len(v.stages)} stages done", style=theme.c(theme.dim))
     status = Text(no_wrap=True, overflow="ellipsis")
@@ -1015,7 +1087,7 @@ def _export_snapshot(v: View, theme: Theme, out: Path, width: int, height: int) 
         return out
     con.print(root)
     if suf == ".svg":
-        con.save_svg(str(out), theme=terminal_theme(theme), title=f"AGENT PIPELINE - {v.ep_id}")
+        con.save_svg(str(out), theme=terminal_theme(theme), title=f"{_brand_title()} - {v.ep_id}")
     else:
         out.write_text(con.export_text(styles=False), encoding="utf-8")
     return out
@@ -1322,7 +1394,7 @@ def run_dashboard(ep: Path, ep_id: str, cfg: dict[str, Any] | None, theme: Theme
         w0, h0 = console.size
         cast = open(record, "w", encoding="utf-8")  # noqa: SIM115
         cast.write(json.dumps({"version": 2, "width": w0, "height": h0, "timestamp": int(time.time()),
-                               "title": f"AGENT PIPELINE {ep_id}"}) + "\n")
+                               "title": f"{_brand_title()} {ep_id}"}) + "\n")
     d = load_data(ep, ep_id, cfg)
     last_load = last_rec = 0.0
     last_ansi = ""

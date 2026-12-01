@@ -1,0 +1,73 @@
+# Default (neutral) brand profile. Copy this file to brands/<yourname>.yaml, edit it, and select it
+# with `brand: <yourname>` in an episode config (or env VIDEOMAKER_BRAND). See brands/README.md.
+# Every field is optional in your own profile: missing fields fall back to this file.
+name: "Your Channel"
+handle: "@yourchannel"
+tagline: "Engineering stories, edited locally."
+
+links:
+  website: ""
+  github: ""
+  support: ""
+
+colors:                    # [r, g, b] or "#rrggbb"
+  bg: [6, 10, 16]
+  primary: [0, 220, 130]   # main neon / text
+  secondary: [80, 200, 255]
+  accent: [255, 170, 0]
+  danger: [255, 105, 130]
+
+fonts:                     # TTF paths (relative to the project root); empty = bundled OFL fonts
+  text: ""
+  display: ""
+
+theme: terminal            # terminal | classic ("psycho_terminal" is accepted as an alias)
+logo_text: ""              # pixel logo on the intro card (A-Z, 0-9); empty = name in capitals
+editor_style: "fast, brisk, engineering-focused"   # one line given to the planner LLM
+
+boot:
+  intro:
+    subtitle: "SYSTEM ONLINE"
+    status: "[OK] CONNECTION ESTABLISHED   |   [OK] SIGNAL LOCKED   |   [SECTOR] CYBERSPACE"
+  outro:
+    line1: "> END OF TRANSMISSION"
+    line2: "[OK] SIGNAL RELEASED  |  [OK] SEE YOU IN THE NEXT SECTOR"
+    line3: "// EOF // {website}"    # {website} is the link without https://
+    button: ">_ SUBSCRIBE"          # empty = no button
+
+sounds:
+  enabled: true            # synthesized boot hum/ticks on the intro and outro
+
+thumbnail:
+  tag: ""                  # small label in a corner of each thumbnail (empty = handle)
+  tag_position: bottom-left   # bottom-left | bottom-right | top-left | top-right
+avatar: ""                 # your own avatar image (wins over the generated branding/<profile>/avatar.png)
+avatar_style: monogram     # generated avatar: monogram (ringed initials) | helmet (terminal helmet)
+logo: ""                   # optional own logo / banner / social preview (win over generated ones)
+banner: ""
+social_preview: ""
+
+description:
+  credits_footer: ""       # free text at the end of the description
+  hashtags: ["#engineering", "#documentary"]
+  footer: ""               # extra lines (links are added automatically)
+
+intro_video: ""            # optional ready-made intro (path); the render normalises it once and caches it
+outro_video: ""            # optional ready-made outro (its own audio is kept as the card sound)
+
+dashboard_title: "AGENT PIPELINE"
+
+manifesto: >
+  A channel about how things are built and why they fail, told plainly and
+  checked against the script.
+
+title_style:
+  max_chars: 60
+  allow_caps: false          # shouted ALL-CAPS words
+  allow_exclamation: false
+  rules:
+    - "State one specific, checkable fact from the script."
+    - "No clickbait that the video does not deliver."
+    - "Prefer a concrete number when the script gives one."
+  examples:
+    - "Why the First Bridge Design Failed in Four Hours"

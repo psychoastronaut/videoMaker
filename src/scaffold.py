@@ -121,7 +121,7 @@ def validate_id(ep_id: str) -> None:
         raise ValueError(f"invalid episode id {ep_id!r}: use letters, digits, '.', '_' or '-'")
 
 
-def build_config_text(ep_id: str, template: str = "blank", theme: str = "psycho_terminal",
+def build_config_text(ep_id: str, template: str = "blank", theme: str = "terminal",
                       stock: bool = True) -> str:
     """Lean episode overrides. Keys not present here fall back to config/default.yaml (deep-merged)."""
     extra = ""
@@ -132,7 +132,8 @@ def build_config_text(ep_id: str, template: str = "blank", theme: str = "psycho_
     return f"""\
 # {ep_id} - overrides sobre config/default.yaml (deep-merge: so liste o que muda; o resto vem do default).
 # Uso: python -m src.cli --config episodes/{ep_id}/config.yaml <comando> {ep_id}
-theme: {theme}                # psycho_terminal | (veja src/theme.py)
+theme: {theme}                # terminal | classic (veja src/theme.py)
+brand: default                # perfil de marca em brands/<nome>.yaml (veja brands/README.md)
 
 stock_media:
   enabled: {str(stock).lower()}              # false = so midia propria (raw/), nada de download
@@ -170,7 +171,7 @@ def _write(path: Path, text: str, force: bool, res: ScaffoldResult, root: Path) 
     res.created.append(rel)
 
 
-def scaffold(ep_id: str, episodes_root: Path, *, template: str = "blank", theme: str = "psycho_terminal",
+def scaffold(ep_id: str, episodes_root: Path, *, template: str = "blank", theme: str = "terminal",
              stock: bool = True, from_ep: str | None = None, force: bool = False) -> ScaffoldResult:
     validate_id(ep_id)
     if template not in TEMPLATES:

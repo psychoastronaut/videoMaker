@@ -28,7 +28,7 @@ def test_new_scaffold_and_status(hermetic_env: Path) -> None:
     for f in ("config.yaml", "README.md", ".gitignore", "raw/script.txt", "raw/_TEMPLATE.txt.example"):
         assert (ep / f).is_file()
     cfg = yaml.safe_load((ep / "config.yaml").read_text())
-    assert cfg["stock_media"]["enabled"] is False and cfg["theme"] == "psycho_terminal"
+    assert cfg["stock_media"]["enabled"] is False and cfg["theme"] == "terminal"
     assert len(cfg) < 12
     assert runner.invoke(app, ["new", "ep-t"]).exit_code == 1  # exists
     assert runner.invoke(app, ["new", "ep-t", "--force"]).exit_code == 0
