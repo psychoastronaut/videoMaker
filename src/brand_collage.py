@@ -221,12 +221,32 @@ def mug_piece(folder: Path, size: int, pal: dict[str, RGB], cache: Path) -> Imag
         return None
     cut = thumb_style.fit(cut, size, size)
     a = cut.getchannel("A")
+    rgb = np.asarray(cut.convert("RGB"), np.int16)
+    al = np.asarray(a) > 128
+    yy = np.mgrid[0:cut.height, 0:cut.width][0]
+    lab = al & (rgb[..., 0] > rgb[..., 2] + 10) & (rgb[..., 0] > rgb[..., 1] + 20) & (yy > cut.height * 0.5)
+    ys, xs = np.nonzero(lab)
+    cx_, cy_, lw = cut.width * 0.4, cut.height * 0.7, cut.width * 0.3
+    if len(xs) > 50:  # erase the printed label: fill with the mug's own body colour
+        x0, x1 = np.percentile(xs, [1, 99])
+        y0, y1 = np.percentile(ys, [1, 99])
+        body = al & (rgb[..., 2] > rgb[..., 0] + 10)
+        fill = tuple(int(np.median(rgb[..., c][body])) for c in range(3)) if body.sum() > 100 else (120, 190, 200)
+        padx, pady = (x1 - x0) * 0.18, (y1 - y0) * 0.18
+        patch = Image.new("L", cut.size, 0)
+        ImageDraw.Draw(patch).ellipse([x0 - padx, y0 - pady, x1 + padx, y1 + pady], fill=255)
+        patch = ImageChops.multiply(patch.filter(ImageFilter.GaussianBlur(3)), a)
+        base = cut.convert("RGB")
+        base.paste(Image.new("RGB", cut.size, fill), (0, 0), patch)
+        cut = base.convert("RGBA")
+        cut.putalpha(a)
+        cx_, cy_, lw = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0
     g = autolevel(cut.convert("L"), 1, 99)
     col = gradient_map(g, [(0, (8, 0, 24)), (0.5, ba._mix((0, 0, 0), pal["accent"], 0.7)),
                            (0.85, ba._mix(pal["accent"], pal["secondary"], 0.8)), (1, (235, 255, 255))])
-    inv = sprite(INVADER, max(size // 28, 5), pal["primary"])
+    inv = sprite(INVADER, max(int(lw / 22), 4), pal["primary"])
     lay = Image.new("RGB", col.size, (0, 0, 0))
-    lay.paste(inv, (int(col.width * 0.22), int(col.height * 0.52)))
+    lay.paste(inv, (int(cx_ - inv.width / 2), int(cy_ - inv.height / 2)))
     col = ba._screen(ba._screen(col, ba._glow(lay, ((2, 1.0), (8, 0.7)))), lay)
     m = a.filter(ImageFilter.MinFilter(3))
     return cutout_piece(misregister(col, 3, 1), m, 7)
@@ -357,7 +377,7 @@ def render_banner(name: str, tagline: str, pal: dict | None, folder: Path, cache
         img = an.put(img, pcb_piece(folder, "moon_craters.jpg", 480, 270, p, 9), 1000, 985, 3, 0.7)
         an.tape(img, 800, 860, -10, 110, 38, seed=7)
         lab = an.sticky("fig. 1: it worked once", 330, 100, (236, 230, 212), 11, 38, an.INK)
-        img = an.put(img, lab, 1130, 1110, -3, 0.6)
+        img = an.put(img, lab, 1110, 1082, -3, 0.6)
     # 3. neon: traces, EKG, wordmark
     neon = traces(size, p)
     ekg = [(1590, 392 - 40)]
