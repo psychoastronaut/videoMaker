@@ -98,7 +98,9 @@ def _sig(path: Path | str | None) -> str:
 def input_hash(b: dict[str, Any]) -> str:
     fonts = [_sig(PROJECT_ROOT / str(f)) for f in (b.get("fonts", {}) or {}).values() if f]
     blob = {k: v for k, v in b.items() if not k.startswith("_")}
-    return hashlib.sha256(json.dumps([blob, fonts, _sig(__file__), _sig(Path(__file__).with_name("brand_art.py")), _sig(theme.FONT_TEXT),
+    return hashlib.sha256(json.dumps([blob, fonts, _sig(__file__), _sig(Path(__file__).with_name("brand_art.py")),
+                                      _sig(Path(__file__).with_name("brand_analog.py")),
+                                      _sig(Path(__file__).with_name("brand_scene.py")), _sig(theme.FONT_TEXT),
                                       _sig(theme.FONT_DISPLAY)], sort_keys=True,
                                      default=str).encode()).hexdigest()[:20]
 
@@ -166,10 +168,17 @@ def _prompt(b: dict[str, Any]) -> str:
         else _initials(str(b.get("name", "")))
 
 
+def _analog(b: dict[str, Any]) -> bool:
+    """``art_style: analog`` (default: hand-made bench look) or ``neon`` (synthwave vector look)."""
+    return str(b.get("art_style") or "analog").lower() != "neon"
+
+
 def avatar(b: dict[str, Any]) -> Image.Image:
     """800x800; everything important lies inside the centred circle (circular crop safe)."""
-    from src import brand_art
+    from src import brand_analog, brand_art
 
+    if _analog(b) and _prompt(b) == ">_":
+        return brand_analog.render_avatar(art_palette(b), 800, ">_")
     return brand_art.render_avatar(art_palette(b), 800, _prompt(b))
 
 
@@ -202,8 +211,11 @@ def art_subjects(b: dict[str, Any]) -> dict[str, Image.Image]:
 
 def banner(b: dict[str, Any]) -> Image.Image:
     """2048x1152 synthwave scene; the lockup is inside the 1235x338 safe area."""
-    from src import brand_art
+    from src import brand_analog, brand_art
 
+    if _analog(b) and not art_subjects(b):
+        return brand_analog.render_banner(str(b.get("name", "")), str(b.get("tagline") or ""),
+                                          art_palette(b), (2048, 1152), _font_path(b))
     return brand_art.render_banner(str(b.get("name", "")), str(b.get("tagline") or ""),
                                    art_palette(b), (2048, 1152), True, _font_path(b),
                                    art_subjects(b)).convert("RGB")
@@ -216,6 +228,17 @@ def social(b: dict[str, Any]) -> Image.Image:
     W, H = 1280, 640
     p = brand_art.palette(art_palette(b))
     subj = art_subjects(b)
+    if _analog(b) and not subj:
+        from src import brand_analog
+
+        parts = str(b.get("name", "")).split()
+        first, second = (parts[0], " ".join(parts[1:])) if len(parts) > 1 else ("", parts[0] if parts else "")
+        wm = brand_art.render_wordmark(first or " ", second, str(b.get("tagline") or ""), 400, p,
+                                       _font_path(b))
+        if wm.width > 700:
+            wm = wm.resize((700, round(wm.height * 700 / wm.width)), Image.LANCZOS)
+        return brand_analog.render_social(str(b.get("name", "")), str(b.get("tagline") or ""), p, wm,
+                                          brand_art.render_mark(150, p, _prompt(b)))
     if subj:
         img = brand_art._backdrop((W, H), p, seed=23, planet=True, floor=True).convert("RGBA")
     else:  # channel-identity scene (method rail, field, hazard tape)
