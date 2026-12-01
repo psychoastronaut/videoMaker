@@ -143,29 +143,34 @@ def _crop_to(img: Image.Image, cx: float, cy: float, w: int, h: int) -> Image.Im
     return img.crop(box)
 
 
-def astronaut_piece(folder: Path, w: int, h: int, pal: dict[str, RGB], seed: int = 3) -> Image.Image:
-    """Visor selfie as a magenta/cyan print: gradient map + halftone + mis-registration + invader."""
+def astronaut_print(folder: Path, w: int, h: int, box: tuple[int, int, int, int],
+                    visor: tuple[int, int, int], pal: dict[str, RGB], seed: int = 3,
+                    circle: bool = False) -> Image.Image:
+    """Apollo 11 astronaut as a magenta/cyan print. ``box`` is the crop and ``visor`` the visor
+    (cx, cy, width) in 1920-px source coordinates; a green pixel invader is lit on the visor."""
     src = Image.open(folder / "visor.jpg").convert("RGB")
-    k = max(w / src.width, h / src.height)
-    src = src.resize((int(src.width * k) + 1, int(src.height * k) + 1), Image.LANCZOS)
-    x0, y0 = (src.width - w) // 2, (src.height - h) // 2
-    sq = src.crop((x0, y0, x0 + w, y0 + h))
-    g = autolevel(sq.convert("L"), 1, 99).point(lambda v: int(255 * (v / 255) ** 1.6))
+    sc = src.width / 1920
+    bx = tuple(int(v * sc) for v in box)
+    crop = src.crop(bx).resize((w, h), Image.LANCZOS)
+    g = autolevel(crop.convert("L"), 1, 99.5)
     mag, cy = pal["accent"], pal["secondary"]
-    col = gradient_map(g, [(0, (4, 0, 16)), (0.25, ba._mix((0, 0, 0), mag, 0.30)), (0.55, mag),
-                           (0.80, ba._mix(mag, cy, 0.8)), (1, (240, 255, 255))])
+    col = gradient_map(g, [(0, (4, 0, 16)), (0.30, ba._mix((0, 0, 0), mag, 0.42)), (0.60, mag),
+                           (0.85, ba._mix(mag, cy, 0.85)), (1, (240, 255, 255))])
     ht = halftone(g, 6, 45)
-    shade = Image.merge("RGB", (ImageChops.invert(ht).point(lambda v: 150 + v // 3),) * 3)
-    col = ImageChops.multiply(col, shade)
-    col = ImageChops.screen(col, Image.merge("RGB", (ht.point(lambda v: v // 7),) * 3))
-    col = misregister(col, 4, 1)
-    inv = sprite(INVADER, max(w // 62, 5), pal["primary"])
+    col = ImageChops.multiply(col, Image.merge("RGB", (ImageChops.invert(ht).point(lambda v: 170 + v // 4),) * 3))
+    col = misregister(col, 3, 1)
+    kx, ky = w / (box[2] - box[0]), h / (box[3] - box[1])
+    vcx, vcy = (visor[0] - box[0]) * kx, (visor[1] - box[1]) * ky
+    vw = visor[2] * kx
+    cell = max(int(vw / 13), 4)
+    inv = sprite(INVADER, cell, pal["primary"])
+    dark = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(dark).ellipse([vcx - vw * 0.42, vcy - vw * 0.5, vcx + vw * 0.42, vcy + vw * 0.5], fill=170)
+    col = ImageChops.multiply(col, Image.merge("RGB", (ImageChops.invert(dark.filter(ImageFilter.GaussianBlur(4))),) * 3))
     layer = Image.new("RGB", (w, h), (0, 0, 0))
-    layer.paste(inv, (int(w * 0.60), int(h * 0.14)))
-    glow = ba._glow(layer, ((2, 1.0), (9, 0.9), (22, 0.6)))
-    col = ba._screen(ba._screen(col, glow), layer)
-    m = torn_mask((w, h), seed, 6, 10)
-    return cutout_piece(col, m, 10)
+    layer.paste(inv, (int(vcx - inv.width / 2), int(vcy - inv.height / 2)))
+    col = ba._screen(ba._screen(col, ba._glow(layer, ((2, 1.0), (9, 0.9), (22, 0.6)))), layer)
+    return cutout_piece(col, torn_mask((w, h), seed, 6, 10, circle=circle), 10)
 
 
 def moon_piece(folder: Path, d: int, pal: dict[str, RGB], seed: int = 5) -> Image.Image:
@@ -342,7 +347,7 @@ def render_banner(name: str, tagline: str, pal: dict | None, folder: Path, cache
     an.tape(img, 1990, 700, 16, 110, 38, seed=4)
     moon = moon_piece(folder, 420, p)
     img = an.put(img, moon, 1830, 170, 8, 0.7)
-    img = an.put(img, astronaut_piece(folder, 640, 430, p), 235, 560, -4, 0.8)
+    img = an.put(img, astronaut_print(folder, 470, 660, (700, 0, 1340, 900), (990, 160, 200), p), 245, 560, -4, 0.8)
     an.tape(img, 70, 370, -30, 140, 42, seed=5)
     mug = mug_piece(folder, 330, p, cache)
     if mug is not None:
@@ -415,25 +420,8 @@ def render_avatar(pal: dict | None, folder: Path, cache: Path, size: int = 800) 
     bg = gradient_map(autolevel(bgsrc), [(0, (0, 4, 3)), (0.6, ba._mix((0, 0, 0), p["primary"], 0.12)),
                                          (1, ba._mix((0, 0, 0), p["primary"], 0.34))])
     img = light(bg.convert("RGBA"), grid_overlay((S, S), p, int(40 * k)))
-    # helmet print: crop the visor part of the photo to a square, graded like the banner
-    src = Image.open(folder / "visor.jpg").convert("RGB")
-    side = int(src.height * 0.94)
-    x0 = int(src.width * 0.36)
-    sq = src.crop((x0, int(src.height * 0.02), x0 + side, int(src.height * 0.02) + side)).resize((int(640 * k),) * 2, Image.LANCZOS)
-    d = sq.width
-    g = autolevel(sq.convert("L"), 1, 99).point(lambda v: int(255 * (v / 255) ** 1.25))
-    mag, cy = p["accent"], p["secondary"]
-    col = gradient_map(g, [(0, (4, 0, 16)), (0.25, ba._mix((0, 0, 0), mag, 0.30)), (0.55, mag),
-                           (0.80, ba._mix(mag, cy, 0.8)), (1, (240, 255, 255))])
-    ht = halftone(g, 6, 45)
-    col = ImageChops.multiply(col, Image.merge("RGB", (ImageChops.invert(ht).point(lambda v: 150 + v // 3),) * 3))
-    col = ImageChops.screen(col, Image.merge("RGB", (ht.point(lambda v: v // 7),) * 3))
-    col = misregister(col, 4, 1)
-    inv = sprite(INVADER, max(d // 44, 5), p["primary"])
-    lay = Image.new("RGB", (d, d), (0, 0, 0))
-    lay.paste(inv, (int(d * 0.18), int(d * 0.20)))
-    col = ba._screen(ba._screen(col, ba._glow(lay, ((2, 1.0), (9, 0.9), (22, 0.6)))), lay)
-    piece = cutout_piece(col, torn_mask((d, d), 3, 7, 10, circle=True), 11)
+    d = int(640 * k)
+    piece = astronaut_print(folder, d, d, (730, 0, 1290, 560), (990, 160, 200), p, 3)
     img = an.put(img, piece, S * 0.5, S * 0.52, -4, 0.8)
     an.tape(img, S * 0.22, S * 0.22, -35, int(130 * k), int(40 * k), seed=5)
     img = an.put(img, moon_piece(folder, int(190 * k), p), S * 0.80, S * 0.22, 10, 0.7)
