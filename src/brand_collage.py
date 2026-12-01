@@ -402,3 +402,46 @@ def render_social(pal: dict | None, folder: Path, cache: Path, name: str, taglin
     full = render_banner(name, tagline, pal, folder, cache, (2048, 1152))
     crop = full.crop((0, 64, 2048, 1088))
     return crop.resize((1280, 640), Image.LANCZOS)
+
+
+def render_avatar(pal: dict | None, folder: Path, cache: Path, size: int = 800) -> Image.Image:
+    """Square avatar (circle-crop safe): torn-paper helmet print on a board-photo background."""
+    p = ba.palette(pal)
+    S = size
+    k = S / 800
+    bgsrc = Image.open(folder / "pcb_a.jpg").convert("L")
+    f = max(S / bgsrc.width, S / bgsrc.height)
+    bgsrc = bgsrc.resize((int(bgsrc.width * f) + 1, int(bgsrc.height * f) + 1), Image.LANCZOS).crop((0, 0, S, S))
+    bg = gradient_map(autolevel(bgsrc), [(0, (0, 4, 3)), (0.6, ba._mix((0, 0, 0), p["primary"], 0.12)),
+                                         (1, ba._mix((0, 0, 0), p["primary"], 0.34))])
+    img = light(bg.convert("RGBA"), grid_overlay((S, S), p, int(40 * k)))
+    # helmet print: crop the visor part of the photo to a square, graded like the banner
+    src = Image.open(folder / "visor.jpg").convert("RGB")
+    side = int(src.height * 0.94)
+    x0 = int(src.width * 0.36)
+    sq = src.crop((x0, int(src.height * 0.02), x0 + side, int(src.height * 0.02) + side)).resize((int(640 * k),) * 2, Image.LANCZOS)
+    d = sq.width
+    g = autolevel(sq.convert("L"), 1, 99).point(lambda v: int(255 * (v / 255) ** 1.25))
+    mag, cy = p["accent"], p["secondary"]
+    col = gradient_map(g, [(0, (4, 0, 16)), (0.25, ba._mix((0, 0, 0), mag, 0.30)), (0.55, mag),
+                           (0.80, ba._mix(mag, cy, 0.8)), (1, (240, 255, 255))])
+    ht = halftone(g, 6, 45)
+    col = ImageChops.multiply(col, Image.merge("RGB", (ImageChops.invert(ht).point(lambda v: 150 + v // 3),) * 3))
+    col = ImageChops.screen(col, Image.merge("RGB", (ht.point(lambda v: v // 7),) * 3))
+    col = misregister(col, 4, 1)
+    inv = sprite(INVADER, max(d // 44, 5), p["primary"])
+    lay = Image.new("RGB", (d, d), (0, 0, 0))
+    lay.paste(inv, (int(d * 0.18), int(d * 0.20)))
+    col = ba._screen(ba._screen(col, ba._glow(lay, ((2, 1.0), (9, 0.9), (22, 0.6)))), lay)
+    piece = cutout_piece(col, torn_mask((d, d), 3, 7, 10, circle=True), 11)
+    img = an.put(img, piece, S * 0.5, S * 0.52, -4, 0.8)
+    an.tape(img, S * 0.22, S * 0.22, -35, int(130 * k), int(40 * k), seed=5)
+    img = an.put(img, moon_piece(folder, int(190 * k), p), S * 0.80, S * 0.22, 10, 0.7)
+    img = an.put(img, rocket(int(62 * k), p), S * 0.17, S * 0.80, 30, 0.7)
+    img = an.put(img, an.sticky("$0", int(130 * k), int(110 * k), (240, 214, 90), 61, int(70 * k), an.RED),
+                 S * 0.78, S * 0.78, 8, 0.7)
+    n = bs.Neon((S, S))
+    for a0 in range(0, 360, 20):  # dashed neon ring + ticks, inside the circular crop
+        n.d.arc([S * 0.04, S * 0.04, S * 0.96, S * 0.96], a0, a0 + 11, fill=p["primary"], width=max(int(3 * k), 2))
+    img = n.apply(img.convert("RGBA"), ((2, 1.0), (8, 0.7), (18, 0.4)))
+    return ba._finish(img.convert("RGB"), seed=4, scan=0.05, vig=0.5, grain=6.0, chroma=2)

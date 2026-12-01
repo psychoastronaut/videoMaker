@@ -188,6 +188,11 @@ def avatar(b: dict[str, Any]) -> Image.Image:
     """800x800; everything important lies inside the centred circle (circular crop safe)."""
     from src import brand_analog, brand_art
 
+    cd = collage_dir(b)
+    if cd is not None and _prompt(b) == ">_":
+        from src import brand_collage
+
+        return brand_collage.render_avatar(art_palette(b), cd, brand_dir(b, True) / ".cache", 800)
     if _analog(b) and _prompt(b) == ">_":
         return brand_analog.render_avatar(art_palette(b), 800, ">_")
     return brand_art.render_avatar(art_palette(b), 800, _prompt(b))
