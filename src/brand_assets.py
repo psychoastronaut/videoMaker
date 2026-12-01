@@ -100,6 +100,7 @@ def input_hash(b: dict[str, Any]) -> str:
     blob = {k: v for k, v in b.items() if not k.startswith("_")}
     return hashlib.sha256(json.dumps([blob, fonts, _sig(__file__), _sig(Path(__file__).with_name("brand_art.py")),
                                       _sig(Path(__file__).with_name("brand_analog.py")),
+                                      _sig(Path(__file__).with_name("brand_collage.py")),
                                       _sig(Path(__file__).with_name("brand_scene.py")), _sig(theme.FONT_TEXT),
                                       _sig(theme.FONT_DISPLAY)], sort_keys=True,
                                      default=str).encode()).hexdigest()[:20]
@@ -173,6 +174,16 @@ def _analog(b: dict[str, Any]) -> bool:
     return str(b.get("art_style") or "analog").lower() != "neon"
 
 
+def collage_dir(b: dict[str, Any]) -> Path | None:
+    """``art_style: collage`` + photos in ``brands/art/<profile>/collage/`` (see its SOURCES.md)."""
+    if str(b.get("art_style") or "").lower() != "collage":
+        return None
+    from src import brand_collage
+
+    d = PROJECT_ROOT / "brands" / "art" / profile_name(b) / "collage"
+    return d if brand_collage.available(d) else None
+
+
 def avatar(b: dict[str, Any]) -> Image.Image:
     """800x800; everything important lies inside the centred circle (circular crop safe)."""
     from src import brand_analog, brand_art
@@ -211,8 +222,12 @@ def art_subjects(b: dict[str, Any]) -> dict[str, Image.Image]:
 
 def banner(b: dict[str, Any]) -> Image.Image:
     """2048x1152 synthwave scene; the lockup is inside the 1235x338 safe area."""
-    from src import brand_analog, brand_art
+    from src import brand_analog, brand_art, brand_collage
 
+    cd = collage_dir(b)
+    if cd is not None:
+        return brand_collage.render_banner(str(b.get("name", "")), str(b.get("tagline") or ""),
+                                           art_palette(b), cd, brand_dir(b, True) / ".cache")
     if _analog(b) and not art_subjects(b):
         return brand_analog.render_banner(str(b.get("name", "")), str(b.get("tagline") or ""),
                                           art_palette(b), (2048, 1152), _font_path(b))
@@ -228,6 +243,12 @@ def social(b: dict[str, Any]) -> Image.Image:
     W, H = 1280, 640
     p = brand_art.palette(art_palette(b))
     subj = art_subjects(b)
+    cd = collage_dir(b)
+    if cd is not None:
+        from src import brand_collage
+
+        return brand_collage.render_social(art_palette(b), cd, brand_dir(b, True) / ".cache",
+                                           str(b.get("name", "")), str(b.get("tagline") or ""))
     if _analog(b) and not subj:
         from src import brand_analog
 
