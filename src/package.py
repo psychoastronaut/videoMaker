@@ -325,6 +325,14 @@ _TURN = re.compile(r"(\bbut\b|\byet\b|\bjust the\b|\bonly\b|\binstead\b|\bwasn't
                    r"\bdidn't\b|\bdid not\b|\bnobody\b)", re.IGNORECASE)
 WEIGHTS = {"curiosity": 0.30, "specificity": 0.20, "tone": 0.20, "search": 0.15, "length": 0.15}
 
+# YouTube-hook tone (brand title_style.youtube_hooks: true): a curiosity-gap opener or named stakes
+# counts as attention, so a punchy honest hook is not scored down for lacking dry 'antithesis'.
+_HOOK_OPEN = re.compile(r"^\s*(how|why|what|when|the|this|inside|meet|i |we |they )", re.IGNORECASE)
+_STAKES = frozenset(["billion", "billion-dollar", "dollar", "dollars", "million", "blind", "blinded",
+                     "launched", "couldn't", "couldnt", "can't", "cant", "nobody", "everyone",
+                     "real", "fake", "hidden", "worst", "impossible", "broke", "disaster", "tiny",
+                     "single", "first", "zero", "only"])
+
 
 def pattern_of(title: str) -> str:
     """Best-guess title pattern (see ``PATTERNS``)."""
@@ -376,8 +384,13 @@ def score_title(title: str, script: str, style: dict[str, Any], penalty: int = 0
     has_turn = bool(_TURN.search(title)) or len(clauses) >= 2
     antithesis = any(a in low and b in low for a, b in _CONTRAST_PAIRS) or (
         "perfect" in low and "wrong" in low)
+    yt = bool(style.get("youtube_hooks"))  # brand opts into attention-grabbing hooks
+    hook_open = bool(_HOOK_OPEN.match(title))
+    stakes = sum(w.lower() in _STAKES for w in words)
     # 1 curiosity / contradiction
     cur = 35 + (35 if antithesis else 0) + (20 if has_turn else 0) + 10 * min(tension_words, 2)
+    if yt:
+        cur += (25 if hook_open else 0) + 10 * min(stakes, 2)
     cur = min(100, cur)
     # 2 verifiable specificity: one fact, not several
     spec_words = [w for w in content if stem(w) in have and w.lower() not in GENERIC]
@@ -394,9 +407,11 @@ def score_title(title: str, script: str, style: dict[str, Any], penalty: int = 0
         notes.append("number without tension")
     if len(spec_words) < 2 and not nums:
         notes.append("vague: fewer than 2 specific words from the script")
-    # 3 dry tone / irony
+    # 3 dry tone / irony (or hook energy, for a YouTube-tone brand)
     tone = min(100, 25 + 25 * tension_words + (25 if antithesis else 0) + (15 if has_turn else 0))
-    if not tension_words and not has_turn:
+    if yt:
+        tone = min(100, max(tone, 45 + (20 if hook_open else 0) + 15 * min(stakes, 2)))
+    if not tension_words and not has_turn and not (yt and (hook_open or stakes)):
         notes.append("flat tone (no tension)")
     # 4 search clarity: names the subject
     subj = sum(stem(w) in top for w in content) + sum(
@@ -407,7 +422,7 @@ def score_title(title: str, script: str, style: dict[str, Any], penalty: int = 0
     if n > mx:
         notes.append(f"{n} chars > {mx}")
     # bare measurement titles
-    if nums and len(words) <= 4 and not tension_words and not has_turn:
+    if nums and len(words) <= 4 and not tension_words and not has_turn and not (yt and hook_open):
         pen += 30
         notes.append("bare measurement (no sentence)")
     if not style.get("allow_exclamation", False) and "!" in title:

@@ -759,8 +759,8 @@ def build(ep: Path, out: Path, copy: dict[str, Any], b: dict[str, Any], n: int =
     for kind, extra, variant in layouts:
         thumb: Thumb | None = None
         for attempt in range(2):
-            if kind == "analog":
-                c = _pick(photos, used) or _pick(cuts, used)
+            if kind == "analog":  # real photos only: a neon schematic print clashes with the bench
+                c = _pick(photos, used, lambda c: c.origin == "raw/images")
                 thumb = layout_analog(c, copy, b, ep, variant)
             elif kind == "before_after":
                 thumb = layout_before_after(extra, copy, b, ep, variant)
