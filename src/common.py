@@ -81,6 +81,8 @@ def load_config() -> dict[str, Any]:
         # an episode config only lists overrides: deep-merge them over config/default.yaml
         with open(DEFAULT_CONFIG_PATH, encoding="utf-8") as f:
             data = deep_merge(yaml.safe_load(f) or {}, data)
+    if _CONFIG_OVERRIDE:  # CLI flags (e.g. run --online) win over every file
+        data = deep_merge(data, _CONFIG_OVERRIDE)
     return data
 
 
@@ -90,6 +92,84 @@ def deep_merge(base: dict, over: dict) -> dict:
     for k, v in over.items():
         out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
     return out
+
+
+# In-process config override, deep-merged last by load_config(). CLI flags such as
+# `run --online/--offline` set it so every in-process stage sees the same effective config
+# without editing any YAML file. Empty = no override.
+_CONFIG_OVERRIDE: dict[str, Any] = {}
+
+
+def set_config_override(over: dict[str, Any] | None) -> None:
+    """Replace the in-process config override (``None``/empty clears it)."""
+    global _CONFIG_OVERRIDE
+    _CONFIG_OVERRIDE = dict(over or {})
+
+
+def nested_set(d: dict[str, Any], dotted: str, value: Any) -> dict[str, Any]:
+    """Set ``d["a"]["b"] = value`` from the dotted path ``"a.b"``, creating dicts as needed."""
+    keys = dotted.split(".")
+    node = d
+    for k in keys[:-1]:
+        nxt = node.get(k)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            node[k] = nxt
+        node = nxt
+    node[keys[-1]] = value
+    return d
+
+
+def nested_get(d: dict[str, Any], dotted: str, default: Any = None) -> Any:
+    """Read a dotted path from ``d``; return ``default`` if any level is missing."""
+    node: Any = d
+    for k in dotted.split("."):
+        if not isinstance(node, dict) or k not in node:
+            return default
+        node = node[k]
+    return node
+
+
+def parse_scalar(text: str) -> Any:
+    """Parse a CLI string into a YAML scalar (true/false/null/int/float, else the string)."""
+    return yaml.safe_load(text)
+
+
+def _yaml_literal(value: Any) -> str:
+    """Render a scalar as the inline YAML it would have in a file (true, 45, 'two words')."""
+    dumped = yaml.safe_dump(value, default_flow_style=True, allow_unicode=True).strip()
+    if dumped.endswith("..."):  # safe_dump appends a document-end marker for root scalars
+        dumped = dumped[:-3].strip()
+    return dumped
+
+
+def set_yaml_scalar(text: str, dotted: str, value: Any) -> str | None:
+    """Set an existing dotted scalar key in YAML *text*, keeping layout and inline comments.
+
+    Assumes 2-space indentation (the project's config style). Returns the new text, or
+    ``None`` when the key path is not already present (so the caller never rewrites the file)."""
+    keys = dotted.split(".")
+    lines = text.split("\n")
+    start, end, indent = 0, len(lines), 0
+    for depth, key in enumerate(keys):
+        pat = re.compile(r"^(\s*)" + re.escape(key) + r"\s*:(.*)$")
+        hit = next(((i, m) for i in range(start, end)
+                    for m in [pat.match(lines[i])] if m and len(m.group(1)) == indent), None)
+        if hit is None:
+            return None
+        idx, m = hit
+        if depth == len(keys) - 1:
+            rest = m.group(2)
+            cm = re.search(r"\s+#", rest)
+            comment = rest[cm.start():] if cm else ""
+            lines[idx] = f"{m.group(1)}{key}: {_yaml_literal(value)}{comment}"
+            return "\n".join(lines)
+        parent_indent = len(m.group(1))
+        indent, start = parent_indent + 2, idx + 1
+        end = next((j for j in range(start, end) if lines[j].strip()
+                    and not lines[j].lstrip().startswith("#")
+                    and len(lines[j]) - len(lines[j].lstrip()) <= parent_indent), end)
+    return None
 
 
 # --------------------------------------------------------------------------- JSON

@@ -18,22 +18,27 @@ from rich.table import Table
 
 from src.common import (
     ENV_CONFIG,
+    ENV_OFFLINE,
     authoring_signature,
     episode_dir,
     episodes_root,
+    is_offline,
     load_config,
     load_dotenv,
+    nested_get,
+    parse_scalar,
     read_json,
     resolved_signature,
+    set_config_override,
+    set_yaml_scalar,
     voice_path,
     write_json,
 )
 
 app = typer.Typer(
     name="videomaker",
-    help="videoMaker: local video automation pipeline",
+    help="videoMaker: local video automation pipeline (run with no command for an interactive shell)",
     add_completion=False,
-    no_args_is_help=True,
 )
 console = Console()
 
@@ -41,8 +46,9 @@ StageFunc = Callable[[str, Path], Any]
 STATE_FILE = ".stage_state.json"
 
 
-@app.callback()
+@app.callback(invoke_without_command=True)
 def _main(
+    ctx: typer.Context,
     config: Path | None = typer.Option(  # noqa: B008
         None, "--config", "-c", help="Alternative YAML config (default: config/default.yaml)"),
 ) -> None:
@@ -52,6 +58,48 @@ def _main(
             console.print(f"[red]Config not found: {config}[/]")
             raise typer.Exit(1)
         os.environ[ENV_CONFIG] = str(config.resolve())
+    if ctx.invoked_subcommand is None:  # bare `videomaker` drops into the interactive shell
+        shell()
+        raise typer.Exit()
+
+
+def _apply_connectivity(online: bool, offline: bool) -> None:
+    """Honour --online/--offline for one invocation, overriding the config's stock setting.
+
+    --offline sets VIDEOMAKER_OFFLINE (no network/LLM); --online forces stock_media.enabled on
+    and clears any offline flag. Neither is written to disk."""
+    if online and offline:
+        console.print("[red]Use either --online or --offline, not both[/]")
+        raise typer.Exit(1)
+    if offline:
+        os.environ[ENV_OFFLINE] = "1"
+    elif online:
+        os.environ.pop(ENV_OFFLINE, None)
+        set_config_override({"stock_media": {"enabled": True}})
+
+
+def _print_connectivity(ep: Path) -> None:
+    """One line: does this episode fetch stock online, and is the offline env set."""
+    cfg_path = ep / "config.yaml"
+    old = os.environ.get(ENV_CONFIG)
+    if cfg_path.is_file():
+        os.environ[ENV_CONFIG] = str(cfg_path.resolve())
+    try:
+        enabled = bool(nested_get(load_config(), "stock_media.enabled", True))
+    except (OSError, ValueError):
+        enabled = True
+    finally:
+        if old is None:
+            os.environ.pop(ENV_CONFIG, None)
+        else:
+            os.environ[ENV_CONFIG] = old
+    if is_offline():
+        console.print("Stock: [red]offline[/] (VIDEOMAKER_OFFLINE set; override with `run --online`)")
+    elif enabled:
+        console.print("Stock: [green]online[/] (stock_media.enabled: true)")
+    else:
+        console.print("Stock: [yellow]off[/] (stock_media.enabled: false; "
+                      "`config set <ep> stock_media.enabled true` or `run --online`)")
 
 
 def _brand_name() -> str:
@@ -88,6 +136,7 @@ STAGES = [
     Stage("index", "Stage 2: Index Assets", "src.stage2_index_assets"),
     Stage("semantic", "Stage 2a: Semantic Index", "src.semantic_index"),
     Stage("prefetch", "Stage 2b: Prefetch Stock Pool", "src.stage_prefetch"),
+    Stage("vision", "Stage 2c: Vision Score", "src.vision_score"),
     Stage("plan", "Stage 3: Plan Scenes", "src.stage3_plan_scenes"),
     Stage("fetch", "Stage 4: Fetch Stock Media", "src.stage4_fetch_stock"),
     Stage("cutouts", "Stage 5: Cutouts & Overlays", "src.stage5_cutouts"),
@@ -195,6 +244,15 @@ def stale_reason(key: str, ep: Path, work: Path) -> str | None:
         sig = prefetch_signature(ep, work, stock_policy_signature())
         return "script/transcript/assets/license policy changed" \
             if state.get("prefetch") != sig else None
+    if key == "vision":
+        from src import vision_score
+
+        if not vision_score.enabled():
+            return None
+        if not (work / vision_score.SCORES_FILE).exists():
+            return "no vision scores" if vision_score.candidates(work) else None
+        return "assets/pool/vision config changed" \
+            if state.get("vision") != vision_score.vision_signature(work) else None
     if key == "plan":
         art = work / "scene_plan.json"
         if not art.exists():
@@ -264,6 +322,10 @@ def _record_state(key: str, work: Path) -> None:
         from src.stage_prefetch import prefetch_signature
 
         state["prefetch"] = prefetch_signature(work.parent, work, stock_policy_signature())
+    elif key == "vision":
+        from src import vision_score
+
+        state["vision"] = vision_score.vision_signature(work)
     elif key == "fetch":
         state["fetch"] = f"{auth}:{stock_policy_signature()}"
     elif key == "cutouts":
@@ -318,8 +380,23 @@ def _execute(stage: Stage, episode_id: str, work: Path, **kwargs: Any) -> Any:
         state = _load_state(work)
         state["plan_sig"] = _plan_signatures(work)[0]
         _save_state(work, state)
+    if stage.key == "fetch":
+        _vision_after_fetch(episode_id, work)
     console.print(f"[bold green]{stage.title} complete[/]")
     return result
+
+
+def _vision_after_fetch(episode_id: str, work: Path) -> None:
+    """Score the stock Stage 4 just resolved and stamp the beats (best effort, never fatal)."""
+    from src import vision_score
+
+    if not vision_score.enabled():
+        return
+    try:
+        vision_score.run(episode_id, work)
+        _record_state("vision", work)
+    except Exception as e:  # noqa: BLE001 - scoring is advisory
+        console.print(f"  [yellow]vision scoring skipped: {type(e).__name__}: {e}[/]")
 
 
 def _transcript_is_synthetic(work: Path) -> bool:
@@ -362,10 +439,13 @@ def run(
     force: bool = typer.Option(False, "--force", "-f", help="Re-run every stage"),
     from_stage: str | None = typer.Option(
         None, "--from-stage", help="Skip every stage before this one (audio|transcribe|index|semantic|"
-        "prefetch|plan|fetch|cutouts|music|render)"),
+        "prefetch|vision|plan|fetch|cutouts|music|render)"),
     strict: bool = typer.Option(False, "--strict", help="Exit 1 if validation errors remain"),
+    online: bool = typer.Option(False, "--online", help="Force stock_media.enabled on for this run"),
+    offline: bool = typer.Option(False, "--offline", help="No network/LLM (sets VIDEOMAKER_OFFLINE)"),
 ) -> None:
     """Run the full pipeline; stages whose inputs did not change are skipped."""
+    _apply_connectivity(online, offline)
     if from_stage is not None and from_stage not in STAGE_BY_KEY:
         console.print(f"[red]Unknown stage {from_stage!r}; use one of {', '.join(STAGE_BY_KEY)}[/]")
         raise typer.Exit(1)
@@ -537,9 +617,21 @@ def eval_plan(
 
 
 @app.command(rich_help_panel="Stages")
-def prefetch(episode_id: str = typer.Argument(..., help="Episode ID")) -> None:
+def prefetch(
+    episode_id: str = typer.Argument(..., help="Episode ID"),
+    online: bool = typer.Option(False, "--online", help="Force stock_media.enabled on"),
+    offline: bool = typer.Option(False, "--offline", help="No network (sets VIDEOMAKER_OFFLINE)"),
+) -> None:
     """Stage 2b only: pre-fetch a pool of free stock media from the script/transcript."""
+    _apply_connectivity(online, offline)
     _single("prefetch", episode_id)
+
+
+@app.command(rich_help_panel="Stages")
+def vision(episode_id: str = typer.Argument(..., help="Episode ID")) -> None:
+    """Stage 2c only: local-VLM description + 0-100 quality score of every candidate asset
+    (local assets, stock pool, stock chosen by the plan); stamps the plan's beats."""
+    _single("vision", episode_id)
 
 
 @app.command(rich_help_panel="Stages")
@@ -586,8 +678,13 @@ def describe(
 
 
 @app.command(rich_help_panel="Stages")
-def fetch(episode_id: str = typer.Argument(..., help="Episode ID")) -> None:
+def fetch(
+    episode_id: str = typer.Argument(..., help="Episode ID"),
+    online: bool = typer.Option(False, "--online", help="Force stock_media.enabled on"),
+    offline: bool = typer.Option(False, "--offline", help="No network (sets VIDEOMAKER_OFFLINE)"),
+) -> None:
     """Stage 4 only: fetch CC0/PD stock media for stock beats."""
+    _apply_connectivity(online, offline)
     _single("fetch", episode_id)
 
 
@@ -875,6 +972,96 @@ def create_demo(
     console.print(Panel("[bold green]Demo episode created![/]", subtitle=f"Location: {ep}"))
 
 
+def _dispatch(line: str) -> None:
+    """Parse one shell line and run it through the CLI (used by `shell` and its tests)."""
+    import shlex
+
+    args = shlex.split(line)
+    if args:
+        typer.main.get_command(app).main(args=args, prog_name="videomaker", standalone_mode=False)
+
+
+@app.command(rich_help_panel="Pipeline")
+def shell() -> None:
+    """Interactive session: run many commands in one process (like `claude` / `opencode`).
+
+    Type any command without the `python -m src.cli` prefix (e.g. `status ep-hubble`,
+    `run ep-hubble --online`, `config set ep-hubble stock_media.enabled true`). `help` lists
+    commands; `exit` (or Ctrl-D) quits. Connectivity flags apply to the command they are on."""
+    try:
+        import readline  # noqa: F401 - gives history + arrow-key editing when available
+    except ImportError:
+        pass
+    console.print(Panel(f"[bold green]{_brand_name()} shell[/]",
+                        subtitle="commands without the python -m prefix · help · exit"))
+    while True:
+        try:
+            line = input("videomaker> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print()
+            break
+        if not line:
+            continue
+        if line in ("exit", "quit", ":q"):
+            break
+        try:
+            _dispatch("--help" if line in ("help", "?") else line)
+        except SystemExit:
+            pass  # --help and usage errors call sys.exit; keep the session alive
+        except Exception as e:  # noqa: BLE001 - one failed command must not kill the shell
+            console.print(f"[red]{type(e).__name__}: {e}[/]")
+
+
+config_app = typer.Typer(help="Read or change an episode's config.yaml", no_args_is_help=True)
+app.add_typer(config_app, name="config", rich_help_panel="Episode")
+
+
+@config_app.command("set")
+def config_set(
+    episode_id: str = typer.Argument(..., help="Episode ID"),
+    key: str = typer.Argument(..., help="Dotted key, e.g. stock_media.enabled"),
+    value: str = typer.Argument(..., help="New value: true/false, a number, or text"),
+) -> None:
+    """Set an existing dotted key in the episode's config.yaml, keeping comments and layout."""
+    cfg_path = episode_dir(episode_id) / "config.yaml"
+    if not cfg_path.is_file():
+        console.print(f"[red]No config at {cfg_path}[/]")
+        raise typer.Exit(1)
+    parsed = parse_scalar(value)
+    new_text = set_yaml_scalar(cfg_path.read_text(encoding="utf-8"), key, parsed)
+    if new_text is None:
+        console.print(f"[red]Key {key!r} is not already in {cfg_path.name}; add it to the file "
+                      "first (config set only changes existing keys, to stay safe).[/]")
+        raise typer.Exit(1)
+    cfg_path.write_text(new_text, encoding="utf-8")
+    console.print(f"[green]set[/] {episode_id}  {key} = {parsed!r}")
+
+
+@config_app.command("get")
+def config_get(
+    episode_id: str = typer.Argument(..., help="Episode ID"),
+    key: str | None = typer.Argument(None, help="Dotted key; omit to print the whole merged config"),
+) -> None:
+    """Print a key's effective value (episode config merged over defaults), or the whole config."""
+    import yaml
+
+    cfg_path = episode_dir(episode_id) / "config.yaml"
+    old = os.environ.get(ENV_CONFIG)
+    if cfg_path.is_file():
+        os.environ[ENV_CONFIG] = str(cfg_path.resolve())
+    try:
+        cfg = load_config()
+    finally:
+        if old is None:
+            os.environ.pop(ENV_CONFIG, None)
+        else:
+            os.environ[ENV_CONFIG] = old
+    if key is None:
+        console.print(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), markup=False)
+    else:
+        console.print(f"{key} = {nested_get(cfg, key)!r}")
+
+
 @app.command(rich_help_panel="Episode")
 def new(
     episode_id: str | None = typer.Argument(None, help="New episode ID (folder under episodes/)"),
@@ -917,6 +1104,7 @@ def status(episode_id: str = typer.Argument(..., help="Episode ID")) -> None:
         "index": work / "local_assets.json",
         "semantic": work / "semantic_index.json",
         "prefetch": work / "stock_pool.json",
+        "vision": work / "vision_scores.json",
         "plan": work / "scene_plan.json",
         "fetch": work / "licenses_audit.json",
         "cutouts": work / "cutouts" / ".ready",
@@ -935,6 +1123,7 @@ def status(episode_id: str = typer.Argument(..., help="Episode ID")) -> None:
             label = f"[red]STALE[/] ({reason})" if reason else "[green]DONE[/]"
         table.add_row(stage.title, str(path.relative_to(ep)), label)
     console.print(table)
+    _print_connectivity(ep)
     from src.scaffold import missing_items
 
     miss = missing_items(ep)

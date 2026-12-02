@@ -123,12 +123,33 @@ python -m src.cli --config episodes/my-ep/config.yaml status my-ep
 python -m src.cli --config episodes/my-ep/config.yaml run my-ep
 python -m src.cli --config episodes/my-ep/config.yaml run my-ep --force            # re-run every stage
 python -m src.cli --config episodes/my-ep/config.yaml run my-ep --from-stage plan  # skip stages before
+python -m src.cli --config episodes/my-ep/config.yaml run my-ep --online            # force stock on for this run
+python -m src.cli --config episodes/my-ep/config.yaml run my-ep --offline           # no network/LLM
 ```
 
-`--from-stage` takes `audio|transcribe|index|semantic|prefetch|plan|fetch|cutouts|render`. `run` skips stages whose inputs did not change.
+`--from-stage` takes `audio|transcribe|index|semantic|prefetch|vision|plan|fetch|cutouts|render`. `run` skips stages whose inputs did not change.
+
+`--online` / `--offline` (also on `fetch` and `prefetch`) override the stock setting for one run without editing any file: `--online` forces `stock_media.enabled` on, `--offline` sets `VIDEOMAKER_OFFLINE` (no network/LLM; stages fall back to local assets and the deterministic planner). `status` prints whether the episode currently fetches stock online.
+
+Change a config key for good (keeps comments/layout; only changes keys already in the file):
+
+```bash
+python -m src.cli config set my-ep stock_media.enabled true
+python -m src.cli config get my-ep stock_media.enabled      # effective (merged) value
+```
+
+Interactive session — enter once, run many commands (like `claude` / `opencode`):
+
+```bash
+python -m src.cli shell
+videomaker> status my-ep
+videomaker> run my-ep --online
+videomaker> config set my-ep cutouts.max_component_gap 0.1
+videomaker> exit
+```
 
 Single stages (always executed): `transcribe [-f]`, `index`, `semantic`, `upscale [-f]`,
-`stabilize [-f] [--all]`, `prefetch`, `plan [-f]`, `fetch`, `cutouts`, `render`.
+`stabilize [-f] [--all]`, `prefetch`, `vision` (local-VLM asset scores; also re-run automatically after `fetch`), `plan [-f]`, `fetch`, `cutouts`, `render`.
 
 ## 5. Plan: review and edit
 
