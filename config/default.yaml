@@ -217,6 +217,7 @@ semantic:
   global_assignment: true      # episode-wide beat x asset assignment (diversity, reuse caps, clip share)
   reuse_window: 22             # s: the same asset is not reused inside this window
   reuse_caps: {photo: 3, diagram: 2, clip: 3}   # max uses per asset
+  diagram_reuse_gap: 4         # the same diagram within this many beats is swapped out (stuck-slide look)
   diversity:                   # reuse variety (src/assignment.py families, src/views.py views)
     enabled: true
     near_dup: 0.9              # embedding cosine above which two assets look the same (one family)

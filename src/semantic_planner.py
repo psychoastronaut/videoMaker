@@ -763,7 +763,10 @@ def apply_semantic(plan: ScenePlan, ctx: Any, work: Path, config: dict[str, Any]
             if not (b.overlay_asset and has_clear_subject(ctx.assets_by_id.get(b.overlay_asset))
                     and h is not None and h.score >= min_score):
                 _demote_cutout(b, ctx, b.overlay_asset or b.source_id, texts.get(b.id, ""))
+            else:
+                _ensure_cutout_bg(b)  # a kept cutout must keep a background (never an empty source)
         _small_photo_fix(b, ctx)
+    _space_out_diagrams(beats, ctx, search, min_score, fit, gap=int(cfg.get("diagram_reuse_gap", 4)))
     if (cfg.get("diversity") or {}).get("enabled", True) is not False:
         try:
             from src.views import diversify_views
@@ -1060,6 +1063,59 @@ def _demote_cutout(b: Any, ctx: Any, asset_id: str, text: str = "") -> None:
         b.source_id = asset_id
     b.overlay_asset = None
     b.callout_text = b.callout_text or (ctx.callout(text) if text else "") or None
+
+
+def _ensure_cutout_bg(b: Any) -> bool:
+    """A kept cutout needs a background to blur behind its subject; an empty ``source_id`` makes
+    the renderer fall back to an ugly grid. A later repair may drop a background that duplicated
+    the subject, so fall back to the subject itself when nothing else is set. Returns True on fix."""
+    if b.visual_template == VisualTemplate.CUTOUT_CALLOUT and b.overlay_asset and not b.source_id:
+        b.source_id = b.overlay_asset
+        b.media_start = b.media_end = None
+        return True
+    return False
+
+
+def _space_out_diagrams(beats: list[Any], ctx: Any, search: Callable[..., list[Hit]],
+                        min_score: float, fit: Callable[[Hit, Any], None], gap: int = 4) -> int:
+    """The same diagram shown twice within ``gap`` beats reads as a stuck slide (and the validator
+    flags the template run). For the later repeat, swap in a different diagram that fits and stays
+    legible, else the best footage; leave it only when nothing better matches. Returns #changed."""
+    def schematic_of(b: Any) -> str | None:
+        for aid in (b.overlay_asset, b.source_id):
+            if aid and (ctx.assets_by_id.get(aid) or {}).get("asset_type") == "schematic":
+                return aid
+        return None
+
+    last: dict[str, int] = {}
+    changed = 0
+    for i, b in enumerate(beats):
+        sid = schematic_of(b)
+        if sid is None:
+            continue
+        if sid in last and i - last[sid] <= gap:
+            alt = next((h for h in search(b.id, ("schematic",), set())
+                        if h.asset_id != sid and h.asset_id not in last and h.score >= min_score
+                        and split_legible(ctx.assets_by_id.get(h.asset_id))), None)
+            if alt is not None:
+                if b.overlay_asset == sid:
+                    b.overlay_asset = alt.asset_id
+                if b.source_id == sid:
+                    b.source_id, b.media_start, b.media_end = alt.asset_id, None, None
+                last[alt.asset_id] = i
+                changed += 1
+                continue
+            foot = next((h for h in search(b.id, ("clip", "image"), set())
+                         if h.score >= min_score), None)
+            if foot is not None:
+                b.visual_template = VisualTemplate.FULLSCREEN_CLIP
+                b.source_id, b.overlay_asset, b.callout_text = foot.asset_id, None, None
+                b.media_start = b.media_end = None
+                fit(foot, b)
+                changed += 1
+                continue
+        last[sid] = i
+    return changed
 
 
 def _mark_defocus(b: Any, ctx: Any, text: str) -> None:
