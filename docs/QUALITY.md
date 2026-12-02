@@ -1,6 +1,6 @@
 # Quality validation
 
-`validate <ep>` runs 72 rules over the finished episode and writes `out/validation_report.json` and `out/validation_report.md`. `build <ep>` closes the loop: render, validate, apply the safe automatic fixes, re-render only what changed, validate again (see [USAGE.md](USAGE.md), Build loop).
+`validate <ep>` runs 74 rules over the finished episode and writes `out/validation_report.json` and `out/validation_report.md`. `build <ep>` closes the loop: render, validate, apply the safe automatic fixes, re-render only what changed, validate again (see [USAGE.md](USAGE.md), Build loop).
 
 Every finding has a stable **id**, a severity (`error` makes `--strict` fail, `warn`, `info`), the evidence (beat and time in the final video), a hint and a machine-readable **fix_action** (or `manual`: only a human can fix it, e.g. a retake in the recording). Thresholds live in `validate:` in `config/default.yaml`; override them per episode in its `config.yaml`.
 
@@ -90,6 +90,10 @@ validate:
   upscale_error: 3.5
   fallback_share_max: 0.15
   dup_hash_dist: 4
+  variety_dup_dist: 6
+  variety_color_dist: 24
+  variety_near_window: 20.0
+  variety_min_distinct: 0.6
   siglip_warn: 0.06
   siglip_weakest: 5
   title_max: 60
@@ -166,6 +170,7 @@ validate:
 | EDT-010 | error | Plan covers the audio continuously and sums to its length | coverage_tol | `retime <ep>` after a new take; `plan <ep>` if the plan is stale | `retime` |
 | EDT-011 | warn | Declared cutout/badge/lower-third files exist | - | `cutouts <ep>` then `render <ep>` | manual |
 | EDT-012 | error | Every beat points to a known asset | - | `index <ep>` or `fix <ep>` to pick another asset | `replace_asset` |
+| EDT-013 | warn | Cross-beat visual variety (no near-duplicate looks, enough distinct looks) | variety_dup_dist / variety_near_window / variety_min_distinct | `plan <ep>` again, `fix <ep> "troque a imagem do beat N"`, or `prefetch <ep>` for a wider candidate pool | `replace_asset` |
 
 ## 5. Visual (sampled frames, cards)
 
@@ -191,6 +196,7 @@ validate:
 | CNT-005 | error | Credits in the description for licences that require them | CC-BY, SA, ... | `package <ep>` rebuilds the description with the credits | `regen_package` |
 | CNT-006 | warn | Clip audio only where wanted and present | clip_audio | set clip_audio off on the beat or pick a clip with sound | manual |
 | CNT-007 | info | No byte-identical assets under different names | sha1 | delete the duplicate file (exclude it with `fix`) | manual |
+| CNT-008 | warn | Chosen asset scores below the local-VLM quality minimum | vision.min_asset_score | `fix <ep> \"troque a imagem do beat N\"` or pick a better asset; run `vision <ep>` to refresh scores | `replace_asset` |
 
 ## 7. Publication pack
 
@@ -207,6 +213,27 @@ validate:
 | PKG-009 | warn | Thumbs differ from each other | thumb_hash_min_dist (dHash) | `package <ep> --thumbs 3` with different layouts | `regen_package` |
 | PKG-010 | warn | No text cut at the thumb border | edge energy + package_report | shorter thumb text; `package <ep>` | `regen_package` |
 | PKG-011 | warn | Tags present and within 500 characters | tags_max_chars | `package <ep>` rewrites tags.txt | `regen_package` |
+
+## Vision score rubric
+
+`vision <ep>` (Stage 2c, `src/vision_score.py`) shows every candidate asset (local photos and clips, the stock pool, the stock the plan picked; video = mid-frame) to a LOCAL vision model through Ollama (`vision.model`, default `qwen2.5vl:3b`; no cloud) and caches the answer by content hash in `work/vision_scores.json`. The model returns a description (caption, subjects, setting), six sub-scores (0-100) and flags. The score is:
+
+```
+score = sum(weight_k * subscore_k) / sum(weight_k)  -  sum(flag penalties)      clamped to 0-100
+```
+
+| sub-score | weight | measures |
+|---|---|---|
+| sharpness | 0.20 | focus and detail (also measured as Laplacian variance, averaged with the model) |
+| exposure | 0.10 | brightness/contrast, no crushed or blown areas (also measured, averaged) |
+| composition | 0.15 | framing and balance, landscape crop with room for captions |
+| subject_clarity | 0.20 | one readable subject, no clutter |
+| relevance | 0.20 | fit with the narration line (only for beats; otherwise its weight is redistributed) |
+| production_value | 0.15 | professional look and resolution |
+
+Flags and penalties: `watermark` 25, `clipart` 20, `lowres` 15, `blurry` 15, `text_overlay` 8, `nsfw` 60, `collage` 10. Everything is configurable under `vision:` (docs/CONFIG.md). Without Ollama a deterministic heuristic fills the same fields (resolution, blur, exposure, aspect; no relevance), so the pipeline never depends on the VLM (`vision.enabled: false` switches the whole stage off).
+
+Use: the scores bias planner/stock selection (`vision.selection_weight`), are stamped on each beat (`asset_score`, `asset_flags` in `scene_plan.json`) and feed **CNT-008** (below `vision.min_asset_score`). **EDT-013** flags near-duplicate looks between nearby beats and a monotone edit (few distinct looks), using perceptual hashes.
 
 ## What is not covered
 

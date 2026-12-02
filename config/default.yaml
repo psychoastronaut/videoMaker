@@ -222,6 +222,7 @@ semantic:
     near_dup: 0.9              # embedding cosine above which two assets look the same (one family)
     family_cap: 4              # max total uses of one near-duplicate family
     fresh_bonus: 0.10          # score bonus for an asset not yet used
+    slot_weight: 1.0           # multiplier of the cost of re-using an asset (>1 = more variety)
     max_family_loss: 0.06      # a near-dup clash is only resolved if the swap loses <= this score
     photo_crops: true          # 2nd+ use of a large photo -> distinct detail crop (crop_region)
     crop_scale: 0.6            # fraction of the picture a crop keeps (>= 1700 px wide)
@@ -305,6 +306,14 @@ stock_media:
     max_items: 24              # pool size cap (entities first, then thematic B-roll, then nouns)
     thematic_items: 16         # on-theme B-roll (workshop, electronics, factory, city...) so
                                # beats always have relevant free imagery; relaxed relevance gate
+  candidate_pool:              # bigger ranked candidate menu per query (prefetch; src/candidate_pool.py)
+    enabled: true              # false = the old first-match pool (one item per query)
+    query_expansion: true      # local LLM adds synonyms/entities per query (no LLM = original query only)
+    expansions: 3              # extra queries per base query
+    per_query_cap: 3           # distinct candidates kept per query (across providers)
+    pool_size: 48              # hard cap of the whole pool (the old prefetch.max_items still limits phase 1)
+    diversity_weight: 0.15     # pick penalty for a candidate that looks like one already placed
+    quality_weight: null       # null = vision.selection_weight
   max_results_per_query: 5
   max_image_mb: 25             # abort image downloads above this size
   download_timeout: 30
@@ -312,6 +321,21 @@ stock_media:
   accepted_openverse_licenses:
     - "cc0"
     - "pdm"
+
+# Stage 2c "vision": LOCAL vision model (Ollama, like semantic.ollama; no cloud) describes every
+# candidate asset and scores it 0-100 against the rubric in src/vision_score.py / docs/QUALITY.md.
+# Falls back to a deterministic heuristic (resolution, blur, exposure, aspect) without Ollama.
+vision:
+  enabled: auto                # auto = VLM when Ollama + model are reachable, else heuristic | true | false (stage off)
+  model: "qwen2.5vl:3b"        # any Ollama VLM (qwen2.5vl:7b judges better, needs more VRAM)
+  base_url: "http://localhost:11434"
+  timeout: 90                  # s per image
+  min_asset_score: 45          # validate CNT-008 warns for a chosen asset scoring below this
+  selection_weight: 0.10       # planner/stock ranking bonus = weight * (score - 50) / 100
+  weights: {sharpness: 0.20, exposure: 0.10, composition: 0.15, subject_clarity: 0.20,
+            relevance: 0.20, production_value: 0.15}
+  flag_penalties: {watermark: 25, clipart: 20, lowres: 15, blurry: 15, text_overlay: 8,
+                   nsfw: 60, collage: 10}
 
 cutouts:
   models: ["birefnet-general-lite", "isnet-general-use", "u2net"]   # MIT/Apache models, fallback chain
@@ -475,6 +499,10 @@ validate:
   fallback_share_max: 0.15
   dup_hash_dist: 4
   # content
+  variety_dup_dist: 6             # dhash Hamming distance at/below which two assets look the same
+  variety_color_dist: 24          # ...and mean RGB (summed per-channel difference) at/below this
+  variety_near_window: 20.0       # s: near-duplicate looks inside this window are flagged
+  variety_min_distinct: 0.6       # distinct looks / beats below this = monotone edit (>= 8 beats)
   siglip_warn: 0.06
   siglip_weakest: 5
   # package

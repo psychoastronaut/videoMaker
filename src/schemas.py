@@ -132,6 +132,9 @@ class SceneBeat(BaseModel):
     # Semantic matching (all optional; absent in v1 plans)
     visual_query: str | None = None    # concrete English query derived from the narration
     match_score: float | None = None   # backend similarity of query vs chosen media
+    # local-VLM quality (src/vision_score.py): 0-100 rubric score of the chosen asset + flags
+    asset_score: float | None = None
+    asset_flags: list[str] = Field(default_factory=list)
     media_start: float | None = None   # trim interval inside the local clip (seconds)
     media_end: float | None = None
     # split_schematic with a clip on the right: where that clip starts (seconds), so both

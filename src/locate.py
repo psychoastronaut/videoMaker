@@ -123,12 +123,12 @@ _VLM_READ = {"type": "object", "required": ["text"], "properties": {"text": {"ty
 
 
 def _vlm(base: str, model: str, img_b64: str, prompt: str, schema: dict[str, Any],
-         timeout: float = 90.0) -> dict[str, Any] | None:
+         timeout: float = 90.0, num_predict: int = 120) -> dict[str, Any] | None:
     import json
 
     payload = {"model": model, "stream": False, "format": schema, "keep_alive": "2m",
                "messages": [{"role": "user", "content": prompt, "images": [img_b64]}],
-               "options": {"temperature": 0, "num_predict": 120}}
+               "options": {"temperature": 0, "num_predict": num_predict}}
     try:
         r = httpx.post(f"{base.rstrip('/')}/api/chat", json=payload, timeout=timeout)
         r.raise_for_status()

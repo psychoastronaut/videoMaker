@@ -422,6 +422,24 @@ class StockFetcher:
                 time.sleep(0.2)
         return None
 
+    def find_many(self, query: str, beat_id: int, limit: int, **kwargs: Any
+                  ) -> list[StockAsset]:
+        """Up to ``limit`` DISTINCT verified candidates for ``query`` (same providers, same
+        relevance and license gates as ``find``): each round excludes what was already found,
+        so successive providers/results fill the menu. ``used_ids`` is left untouched."""
+        found: list[StockAsset] = []
+        saved = set(self.used_ids)
+        try:
+            for _ in range(max(limit, 0)):
+                asset = self.find(query, beat_id, **kwargs)
+                if asset is None or asset.id in {f.id for f in found}:
+                    break
+                found.append(asset)
+                self.used_ids.add(asset.id)
+        finally:
+            self.used_ids = saved
+        return found
+
     # -- video providers -------------------------------------------------------------------
 
     def _video_asset(self, client: httpx.Client, *, source: str, vid: str, url: str,

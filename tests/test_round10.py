@@ -65,5 +65,6 @@ def test_prefetch_adds_thematic_items_flagged_not_entity(
     rung = next(a for a in items if a["entity"])
     assert rung["exact"] is False and "tokyo" in rung["tags"]
     assert ("skyline", True) in calls  # head-noun rung used the relaxed gate
-    assert len(items) <= 24
+    assert len([a for a in items if not a.get("candidate")]) <= 24  # phases 1-3 keep the cap
+    assert len(items) <= 48  # candidate_pool.pool_size
     assert read_json(work / "stock_pool.json")["assets"]

@@ -25,6 +25,10 @@ rule("CNT-006", "warn", "Clip audio only where wanted and present", "clip_audio"
      "set clip_audio off on the beat or pick a clip with sound")
 rule("CNT-007", "info", "No byte-identical assets under different names", "sha1",
      "delete the duplicate file (exclude it with `fix`)")
+rule("CNT-008", "warn", "Chosen asset scores below the local-VLM quality minimum",
+     "vision.min_asset_score",
+     "`fix <ep> \"troque a imagem do beat N\"` or pick a better asset; run `vision <ep>` to refresh scores",
+     "replace_asset")
 
 _YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)\b")
 _TEENS = {"fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19}
@@ -115,6 +119,7 @@ def check(c: Ctx) -> None:
             if q and not q & polish.terms(sp, generic) and (b.get("match_score") or 1) < thr:
                 c.emit("CNT-003", f"stock query {b['search_queries']} has nothing to do with the speech",
                        beat=b["id"], t=c.final_t(b["start_time"]))
+    _vision(c)
     _licenses(c)
     for b in beats:
         if b.get("clip_audio"):
@@ -136,6 +141,28 @@ def check(c: Ctx) -> None:
             if h in seen and seen[h] != aid:
                 c.emit("CNT-007", f"{aid} is identical to {seen[h]}")
             seen.setdefault(h, aid)
+
+
+def _vision(c: Ctx) -> None:
+    """CNT-008: beats whose chosen asset has a local-VLM score under ``vision.min_asset_score``
+    (the score stamped on the beat by the vision stage, else the cached score of the asset)."""
+    from src.vision_score import load_asset_details, settings
+
+    thr = float(settings(c.cfg)["min_asset_score"])
+    details = c.cached("vision", lambda: load_asset_details(c.work))
+    for b in c.beats:
+        aid = (b.get("stock_asset_id") if (b.get("primary_source") or "local") == "stock"
+               else b.get("source_id")) or ""
+        score, flags = b.get("asset_score"), list(b.get("asset_flags") or [])
+        if score is None and aid in details:
+            score, flags = details[aid].get("score"), list(details[aid].get("flags") or [])
+        if score is None or float(score) >= thr:
+            continue
+        why = f" ({', '.join(flags)})" if flags else ""
+        c.emit("CNT-008", f"{aid or 'beat media'} scores {float(score):.0f}/100 on the vision "
+                          f"rubric, below the minimum {thr:.0f}{why}", beat=b["id"],
+               t=c.final_t(b["start_time"]), score=float(score), flags=flags, asset=aid,
+               fix={"action": "replace_asset", "beat": b["id"], "avoid": [aid] if aid else []})
 
 
 def _licenses(c: Ctx) -> None:

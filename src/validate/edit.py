@@ -6,6 +6,8 @@ import itertools
 import re
 from collections import Counter
 
+import numpy as np
+
 from src import polish
 from src.common import probe_duration
 from src.validate.core import Ctx, rule
@@ -35,6 +37,65 @@ rule("EDT-011", "warn", "Declared cutout/badge/lower-third files exist", "-",
      "`cutouts <ep>` then `render <ep>`")
 rule("EDT-012", "error", "Every beat points to a known asset", "-",
      "`index <ep>` or `fix <ep>` to pick another asset", "replace_asset")
+rule("EDT-013", "warn", "Cross-beat visual variety (no near-duplicate looks, enough distinct looks)",
+     "variety_dup_dist / variety_near_window / variety_min_distinct",
+     "`plan <ep>` again, `fix <ep> \"troque a imagem do beat N\"`, or `prefetch <ep>` for a wider "
+     "candidate pool", "replace_asset")
+
+
+def _look_hashes(c: Ctx) -> list[tuple[dict, str, int, tuple[float, ...]]]:
+    """(beat, asset id, perceptual hash, mean RGB) of every beat's main non-diagram picture."""
+    import tempfile
+    from pathlib import Path
+
+    from src.validate.visual import dhash
+    from src.vision_score import load_frame
+
+    out: list[tuple[dict, str, int, tuple[float, ...]]] = []
+    with tempfile.TemporaryDirectory(prefix="variety_") as td:
+        for b in c.beats:
+            stock = (b.get("primary_source") or "local") == "stock"
+            aid = (b.get("stock_asset_id") if stock else b.get("source_id")) or ""
+            a = c.assets.get(aid) or {}
+            if a.get("asset_type") == "schematic" or b.get("hold_diagram"):
+                continue
+            fp = b.get("media_path") if stock else a.get("filepath")
+            if not fp or not Path(fp).is_file():
+                continue
+            got = load_frame(Path(fp), Path(td))
+            if got is not None:
+                rgb = tuple(float(x) for x in np.asarray(got[0].resize((8, 8))).mean(axis=(0, 1)))
+                out.append((b, aid or Path(fp).name, dhash(got[0]), rgb))
+    return out
+
+
+def _variety(c: Ctx) -> None:
+    from src.candidate_pool import same_look, variety_clusters
+
+    v = c.v
+    looks = _look_hashes(c)
+    if len(looks) < 2:
+        return
+    dist, win = int(v["variety_dup_dist"]), float(v["variety_near_window"])
+    cdist = float(v["variety_color_dist"])
+    flagged: set[int] = set()
+    for j, (bj, aj, hj, cj) in enumerate(looks):
+        for bi, ai, hi, ci in looks[:j]:
+            if bj["start_time"] - bi["end_time"] > win or ai == aj:
+                continue  # the same file is EDT-006's job
+            if same_look(hi, hj, dist, ci, cj, cdist) and bj["id"] not in flagged:
+                flagged.add(bj["id"])
+                c.emit("EDT-013", f"{aj} looks like {ai} from beat {bi['id']} (near-duplicate "
+                                  "picture)", beat=bj["id"], t=c.final_t(bj["start_time"]),
+                       kind="near_duplicate", other=bi["id"],
+                       fix={"action": "replace_asset", "beat": bj["id"], "avoid": [aj]})
+    n = len(looks)
+    distinct = len(set(variety_clusters([h for _, _, h, _ in looks], dist,
+                                           [c3 for _, _, _, c3 in looks], cdist)))
+    if n >= 8 and distinct / n < float(v["variety_min_distinct"]):
+        c.emit("EDT-013", f"only {distinct} distinct look(s) in {n} beats "
+                          f"({distinct / n:.0%} < {float(v['variety_min_distinct']):.0%})",
+               kind="low_variety", distinct=distinct, beats=n, manual=True)
 
 
 def check(c: Ctx) -> None:
@@ -53,6 +114,7 @@ def check(c: Ctx) -> None:
         if kind == "tail_repeat":
             extra["fix"] = {"action": "replace_asset", "beat": bid, "avoid": polish.asset_ids(b)}
         c.emit(kinds[kind], msg, beat=bid, t=c.final_t(b["start_time"]), **extra)
+    _variety(c)
     # repetition anywhere within the window
     win = float(v["repeat_window"])
     tail_start = c.plan_total - float(polish.settings(c.cfg)["tail_window"])

@@ -18,6 +18,7 @@ from typing import Any
 
 from rich.console import Console
 
+from src import candidate_pool
 from src.common import episode_dir, is_offline, load_config, read_json, write_json
 from src.schemas import BeatStyle
 from src.stage3_plan_scenes import (
@@ -117,7 +118,10 @@ def extract_themes(transcript: dict[str, Any], script: str, limit: int) -> list[
 
 def prefetch_signature(ep: Path, work: Path, policy: str) -> str:
     """What the pool depends on: script, transcript text, local asset ids, license policy."""
-    parts: list[str] = [_script_text(ep), policy]
+    from src.candidate_pool import stock_cfg
+
+    parts: list[str] = [_script_text(ep), policy,
+                        json.dumps(stock_cfg(load_config()), sort_keys=True, default=str)]
     tp = work / "transcript.json"
     if tp.is_file():
         parts.append(" ".join(s.get("text", "") for s in read_json(tp).get("segments", [])))
@@ -202,9 +206,59 @@ def run(episode_id: str, work_dir: Path) -> dict[str, Any]:
                                  images_only=False)
             if asset:
                 add(asset, c["query"], entity=False, exact=True, thematic=False)
+        # 4) wider candidate menu: expanded queries, several distinct candidates per query
+        cp = candidate_pool.stock_cfg(config)
+        if cp["enabled"]:
+            widen_pool(pool, fetcher, queries, cp, config)
     write_json(work_dir / POOL_FILE, pool)
     console.print(f"  Stock pool saved: {work_dir / POOL_FILE} ({len(pool['assets'])} items)")
     return pool
+
+
+def widen_pool(pool: dict[str, Any], fetcher: StockFetcher, queries: list[dict[str, Any]],
+               cp: dict[str, Any], config: dict[str, Any], llm: Any | None = None) -> int:
+    """Grow ``pool`` with extra DISTINCT candidates per query (``stock_media.candidate_pool``):
+    the query itself plus local-LLM synonym/entity variants, up to ``per_query_cap`` each, until
+    ``pool_size``. Same providers, relevance gates and license policy as the first pass (it goes
+    through ``StockFetcher.find_many``). Returns the number of items added."""
+    for it in pool["assets"]:
+        fetcher.used_ids.add(it["id"])
+    if llm is None and cp.get("query_expansion", True):
+        try:
+            from src.semantic_planner import LLM
+
+            llm = LLM(config)
+        except Exception as e:  # noqa: BLE001 - expansion is optional
+            console.print(f"  [dim]query expansion unavailable: {e}[/]")
+    added = 0
+    cap = int(cp["pool_size"])
+    for c in queries:
+        if len(pool["assets"]) >= cap:
+            break
+        terms = [(c["query"], False)]
+        if cp.get("query_expansion", True):
+            terms += [(q, True) for q in candidate_pool.expand_queries(
+                c["query"], c.get("text", ""), int(cp["expansions"]), llm)]
+        for term, expanded in terms:
+            room = cap - len(pool["assets"])
+            if room <= 0:
+                break
+            found = fetcher.find_many(
+                term, -1, min(int(cp["per_query_cap"]), room), prefer_video=not c["entity"],
+                need_seconds=6.0, images_only=bool(c["entity"]), relaxed=expanded)
+            for asset in found:
+                fetcher.used_ids.add(asset.id)
+                entry = asset.model_dump(mode="json")
+                entry.update(beat_id=None, entity=bool(c["entity"]), exact=not (
+                    c["entity"] and expanded), thematic=False, title=term, query=term,
+                    candidate=True, base_query=c["query"],
+                    tags=sorted({w.lower() for w in re.findall(r"[A-Za-z0-9]{3,}",
+                                                               f"{term} {c['query']}")}))
+                pool["assets"].append(entry)
+                added += 1
+                console.print(f"  candidate: '{term}' <- {asset.source_platform} "
+                              f"({asset.license_type})")
+    return added
 
 
 def topup(episode_id: str, work_dir: Path, queries: list[str], limit: int = 8

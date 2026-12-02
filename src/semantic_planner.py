@@ -654,7 +654,8 @@ def apply_semantic(plan: ScenePlan, ctx: Any, work: Path, config: dict[str, Any]
     gchoice: dict[int, Hit] = {}
     if cfg.get("global_assignment", True):
         gchoice = _global_choices(beats, ctx, texts, queries, kinds, by_beat, index, priors,
-                                  picks, min_score, cfg, RECENT)
+                                  picks, min_score, cfg, RECENT,
+                                  _vision_quality(work, config, index.asset_ids()))
         DEBUG["global"] = {bid: h.asset_id for bid, h in gchoice.items()}
     planned: dict[str, int] = {}
     for h in gchoice.values():
@@ -815,11 +816,22 @@ def asset_families(index: SemanticIndex, ids: list[str], threshold: float = 0.9)
     return families(vecs, threshold)
 
 
+def _vision_quality(work: Path, config: dict[str, Any], ids: list[str]) -> dict[str, float]:
+    """Per-asset ranking bonus from the local-VLM quality scores (empty when none exist)."""
+    from src.candidate_pool import quality_bonus
+    from src.vision_score import load_asset_scores
+
+    weight = float((config.get("vision") or {}).get("selection_weight", 0.10))
+    scores = load_asset_scores(work)
+    return {a: quality_bonus(scores[a], weight) for a in ids if a in scores}
+
+
 def _global_choices(beats: list[Any], ctx: Any, texts: dict[int, str],
                     queries: dict[int, list[str]], kinds: dict[int, str],
                     by_beat: dict[int, list[np.ndarray]], index: SemanticIndex,
                     priors: dict[int, dict[str, float]], picks: dict[int, str],
-                    min_score: float, cfg: dict[str, Any], window: float) -> dict[int, Hit]:
+                    min_score: float, cfg: dict[str, Any], window: float,
+                    quality: dict[str, float] | None = None) -> dict[int, Hit]:
     """Episode-wide beat x asset assignment (src.assignment) on the similarity matrix.
 
     Diagrams are ranked by sidecar/filename term overlap + the description embedding prior
@@ -888,6 +900,8 @@ def _global_choices(beats: list[Any], ctx: Any, texts: dict[int, str],
     pick = global_assign(mat, [caps_by[t] for t in types], [t == "clip" for t in types],
                          [b.start_time for b in rows], [b.end_time for b in rows], window,
                          float(cfg.get("min_clip_share", 0.25)), 0.7 * min_score, 0.15,
+                         quality=[(quality or {}).get(a, 0.0) for a in ids] if quality else None,
+                         slot_weight=float(div.get("slot_weight", 1.0)),
                          family=[fam_of[a] for a in ids] if fam_of else None,
                          family_cap=int(div.get("family_cap", 4)),
                          fresh_bonus=float(div.get("fresh_bonus", 0.10)) if fam_of else 0.0,

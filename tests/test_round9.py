@@ -128,7 +128,7 @@ def test_prefetch_fetches_a_deduped_capped_pool_with_license_data(
     assert read_json(work / "scene_plan.json") == plan_before        # never touches the plan
     # cap
     monkeypatch.setattr("src.stage_prefetch.load_config", lambda: {
-        **make_ctx().config, "stock_media": {"prefetch": {"max_items": 1}}})
+        **make_ctx().config, "stock_media": {"prefetch": {"max_items": 1}, "candidate_pool": {"enabled": False}}})
     assert len(prefetch("pf2", work)["assets"]) == 1
 
 

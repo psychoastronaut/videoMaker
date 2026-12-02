@@ -50,17 +50,32 @@ class StockVerifier:
 
     def rank_pool(self, pool: list[dict[str, Any]], query: str, exclude: set[str],
                   images_only: bool = False) -> tuple[dict[str, Any], float] | None:
-        """Best pool item by visual similarity (None below the threshold)."""
+        """Best pool item (None when nothing reaches the similarity threshold). Candidates that
+        reach it are ordered by similarity + vision-quality bonus - a penalty for looking like
+        an item already placed (``exclude``): relevance x quality x cross-beat diversity."""
+        from src import candidate_pool
+
         items = {p["id"]: Path(p["local_path"]) for p in pool if p["id"] not in exclude
                  and (not images_only or p.get("media_type", "image") == "image")}
         if not items:
             return None
         vecs = embed_stills(self.work, self.backend, items)
         q = self._qvec(query)
-        best = max(((float(v @ q), pid) for pid, (v, _) in vecs.items()), default=None)
-        if best is None or best[0] < self.threshold:
+        cp = candidate_pool.stock_cfg(self.config)
+        placed = {p["id"]: Path(p["local_path"]) for p in pool if p["id"] in exclude
+                  and p.get("local_path")}
+        chosen = [v for v, _ in embed_stills(self.work, self.backend, placed).values()] \
+            if placed and cp["diversity_weight"] > 0 else []
+        by_id = {p["id"]: p for p in pool}
+        cands = [{"id": pid, "sim": float(v @ q), "vec": v,
+                  "quality": by_id[pid].get("vision_score")} for pid, (v, _) in vecs.items()]
+        cands = [c for c in cands if c["sim"] >= self.threshold]
+        if not cands:
             return None
-        return next(p for p in pool if p["id"] == best[1]), best[0]
+        ranked = candidate_pool.rerank(cands, chosen, float(cp["quality_weight"]),
+                                       float(cp["diversity_weight"]))
+        best = ranked[0][1]
+        return by_id[best["id"]], best["sim"]
 
     def alt_query(self, original: str, narration_query: str, tried: list[str]) -> str | None:
         """Ask the LLM for a different 2-4 word stock search query (None if unavailable)."""

@@ -36,8 +36,18 @@ def load_pool(work_dir: Path, allowed: Callable[[dict[str, Any]], bool] | None =
         items = read_json(path).get("assets", [])
     except ValueError:
         return []
-    return [a for a in items if Path(a.get("local_path", "")).is_file()
+    kept = [a for a in items if Path(a.get("local_path", "")).is_file()
             and (allowed is None or allowed(a))]
+    try:  # optional local-VLM quality (Stage 2c): lets pickers prefer better candidates
+        from src.vision_score import load_asset_scores
+
+        scores = load_asset_scores(work_dir)
+    except Exception:  # noqa: BLE001 - scores are additive, never required
+        scores = {}
+    for a in kept:
+        if a["id"] in scores:
+            a["vision_score"] = scores[a["id"]]
+    return kept
 
 
 def match_pool(pool: list[dict[str, Any]], queries: list[str], *, images_only: bool = False,

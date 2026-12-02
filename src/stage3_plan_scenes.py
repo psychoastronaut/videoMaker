@@ -348,8 +348,13 @@ class PlanContext:
         if not cands:
             return None
         want = _words(text)
+        from src.candidate_pool import quality_bonus, stock_cfg
+
+        qw = float(stock_cfg(self.config)["quality_weight"])
+        # relevance (shared words) first; the vision score only orders near-equal candidates
         return max(cands, key=lambda p: len(want & _words(
-            p.get("query", "") + " " + " ".join(p.get("tags", [])))))
+            p.get("query", "") + " " + " ".join(p.get("tags", [])))) + 4 * quality_bonus(
+                p.get("vision_score"), qw))
 
     def entity(self, words: list[Word]) -> tuple[str, bool] | None:
         """Concrete place/machine named in ``words``: (query, has_proper_name) or None.

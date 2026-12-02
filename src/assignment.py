@@ -62,7 +62,8 @@ def global_assign(score: np.ndarray, caps: Sequence[int], is_clip: Sequence[bool
                   clip_target: float = 0.25, clip_floor: float = 0.0,
                   max_clip_loss: float = 0.12, family: Sequence[int] | None = None,
                   family_cap: int = FAMILY_CAP, fresh_bonus: float = FRESH_BONUS,
-                  max_family_loss: float = 0.06) -> list[int | None]:
+                  max_family_loss: float = 0.06, quality: Sequence[float] | None = None,
+                  slot_weight: float = 1.0) -> list[int | None]:
     """Assign one asset column to every beat row; ``score`` is NEG/-inf where ineligible.
 
     * every asset a is used at most ``caps[a]`` times, with growing cost per extra use;
@@ -72,11 +73,16 @@ def global_assign(score: np.ndarray, caps: Sequence[int], is_clip: Sequence[bool
     * ``family`` (one id per column): near-duplicate assets count as ONE for the no-reuse
       window and for ``family_cap``; a family-only clash (different assets) is only resolved when
       the replacement loses at most ``max_family_loss`` of score (accuracy first);
-    * a never-used asset gets ``fresh_bonus`` (unused-asset bonus).
+    * a never-used asset gets ``fresh_bonus`` (unused-asset bonus);
+    * ``quality`` (one additive term per column, e.g. a vision-score bonus) is added to every
+      score of that asset; ``slot_weight`` scales the cost of re-using an asset (variety).
     Returns the chosen column per row (None when the row has no eligible asset)."""
     from scipy.optimize import linear_sum_assignment
 
     s = np.where(np.isfinite(score), score, NEG).astype(float)
+    if quality is not None:
+        q = np.asarray(quality, dtype=float)
+        s = np.where(s > NEG / 2, s + q[None, :], s)
     n, m = s.shape
     if n == 0 or m == 0:
         return [None] * n
@@ -84,7 +90,7 @@ def global_assign(score: np.ndarray, caps: Sequence[int], is_clip: Sequence[bool
     if not slots:
         return [None] * n
     fam = list(family) if family is not None else list(range(m))
-    val = np.stack([s[:, a] - SLOT_PENALTY[min(k, len(SLOT_PENALTY) - 1)]
+    val = np.stack([s[:, a] - slot_weight * SLOT_PENALTY[min(k, len(SLOT_PENALTY) - 1)]
                     + (fresh_bonus if k == 0 else 0.0) for a, k in slots],
                    axis=1)
     rows, cols = linear_sum_assignment(-val)
