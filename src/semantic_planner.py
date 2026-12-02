@@ -95,6 +95,22 @@ class LLM:
                 self.ok = False
             return None
 
+    def unload(self) -> None:
+        """Drop this model from the GPU now (Ollama keep_alive=0), while the process is healthy,
+        so the VRAM frees as soon as the stage is done instead of lingering on keep_alive (or being
+        missed by the exit hook when shutdown is messy). No-op off Ollama or when never loaded."""
+        import contextlib
+
+        from src import stage3_plan_scenes as s3
+
+        if not self.ok:
+            return
+        native = s3.native_api_url(self.base, self.config.get("llm", {}))
+        if not native:
+            return
+        with contextlib.suppress(Exception), httpx.Client(timeout=10.0) as c:
+            c.post(f"{native}/api/generate", json={"model": self.model, "keep_alive": 0})
+
 
 def _as_list(data: Any) -> list[dict[str, Any]]:
     if isinstance(data, dict):

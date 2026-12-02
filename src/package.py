@@ -1130,6 +1130,8 @@ def run(episode_id: str, work_dir: Path, thumbs_n: int | None = None, use_llm: b
         for c, lab in zip(chapters, labels, strict=False):
             if lab and 2 <= len(lab) <= 50 and grounded(lab, script, 0.5):
                 c["label"] = lab
+    if llm:
+        llm.unload()  # free the GPU now (last LLM use); the exit hook is only a backstop
     hook, summary = rule_hook(script, title)
     d = gen.get("desc", {}) or {}
     if isinstance(d.get("hook"), str) and complete_sentences(d["hook"]) \
