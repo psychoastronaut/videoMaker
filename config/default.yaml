@@ -42,6 +42,7 @@ llm:
   total_timeout: 300         # overall Stage 3 LLM budget; then the deterministic planner runs
   retries: 2                 # transient-error retries and validation re-asks
   structured: true           # Ollama native /api/chat with JSON-schema `format` (enums, exact counts); other servers use /v1 json_object
+  free_gpu_on_exit: true     # on exit, unload videoMaker's Ollama models (keep_alive=0) so the GPU frees (env VIDEOMAKER_KEEP_GPU=1 to keep; `free-gpu` to do it now)
   # native_api: "http://localhost:11434"   # default: base_url without /v1 (env LLM_NATIVE_API)
   num_ctx: 4096              # options.num_ctx for native calls (chunk prompts are small)
   chunk_beats: 5

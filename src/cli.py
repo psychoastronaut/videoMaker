@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import itertools
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -47,6 +49,7 @@ console = Console()
 
 StageFunc = Callable[[str, Path], Any]
 STATE_FILE = ".stage_state.json"
+_GPU_CLEANUP_ARMED = False
 
 
 @app.callback(invoke_without_command=True)
@@ -56,6 +59,10 @@ def _main(
         None, "--config", "-c", help="Alternative YAML config (default: config/default.yaml)"),
 ) -> None:
     load_dotenv()
+    global _GPU_CLEANUP_ARMED
+    if not _GPU_CLEANUP_ARMED:  # free videoMaker's Ollama models from the GPU when the process exits
+        atexit.register(_maybe_free_gpu)
+        _GPU_CLEANUP_ARMED = True
     if config is not None:
         if not config.is_file():
             console.print(f"[red]Config not found: {config}[/]")
@@ -391,6 +398,75 @@ def _heartbeat(label: str, every: float = 15.0) -> Iterator[None]:
         yield
     finally:
         stop.set()
+
+
+def _ollama_roots(cfg: dict[str, Any]) -> set[str]:
+    """Ollama root URLs videoMaker talks to (every base_url with a trailing /v1 stripped)."""
+    llm = cfg.get("llm", {}) or {}
+    sem = (cfg.get("semantic", {}) or {}).get("ollama", {}) or {}
+    vis = cfg.get("vision", {}) or {}
+    roots: set[str] = set()
+    for base in (os.environ.get("LLM_BASE_URL"), llm.get("base_url"), sem.get("base_url"),
+                 vis.get("base_url"), "http://localhost:11434"):
+        if base:
+            roots.add(re.sub(r"/v1/?$", "", str(base).rstrip("/")))
+    return roots
+
+
+def _llm_model_bases(cfg: dict[str, Any]) -> set[str]:
+    """Base names (tag stripped) of every Ollama model videoMaker is configured to use."""
+    llm = cfg.get("llm", {}) or {}
+    sem = (cfg.get("semantic", {}) or {}).get("ollama", {}) or {}
+    vis = cfg.get("vision", {}) or {}
+    names = {os.environ.get("LLM_MODEL"), llm.get("model"), sem.get("caption_model"),
+             sem.get("embed_model"), vis.get("model")}
+    names |= {v for k, v in llm.items() if k.endswith("_model") and isinstance(v, str)}
+    return {str(n).split(":")[0] for n in names if n}
+
+
+def free_gpu(cfg: dict[str, Any] | None = None) -> list[str]:
+    """Unload videoMaker's Ollama models (keep_alive=0) so the GPU is freed as soon as videoMaker
+    exits; Ollama otherwise keeps a model loaded for its keep_alive window. Only models videoMaker
+    is configured to use are touched (matched by name without tag), so a model another app loaded is
+    left alone. Best effort; returns the names it unloaded."""
+    import httpx
+
+    cfg = cfg if cfg is not None else _safe_config()
+    wanted = _llm_model_bases(cfg)
+    freed: list[str] = []
+    for root in _ollama_roots(cfg):
+        try:
+            loaded = httpx.get(f"{root}/api/ps", timeout=5.0).json().get("models", [])
+        except (httpx.HTTPError, ValueError):
+            continue
+        for m in loaded if isinstance(loaded, list) else []:
+            name = (m.get("model") or m.get("name")) if isinstance(m, dict) else None
+            if name and str(name).split(":")[0] in wanted:
+                try:
+                    httpx.post(f"{root}/api/generate",
+                               json={"model": name, "keep_alive": 0}, timeout=10.0)
+                    freed.append(str(name))
+                except httpx.HTTPError:
+                    pass
+    return freed
+
+
+def _safe_config() -> dict[str, Any]:
+    try:
+        return load_config()
+    except (OSError, ValueError):
+        return {}
+
+
+def _maybe_free_gpu() -> None:
+    """atexit hook: free the GPU on exit unless offline, disabled in config, or VIDEOMAKER_KEEP_GPU."""
+    if is_offline() or os.environ.get("VIDEOMAKER_KEEP_GPU"):
+        return
+    cfg = _safe_config()
+    if (cfg.get("llm", {}) or {}).get("free_gpu_on_exit", True) is False:
+        return
+    with contextlib.suppress(Exception):  # cleanup must never raise on the way out
+        free_gpu(cfg)
 
 
 def _execute(stage: Stage, episode_id: str, work: Path, **kwargs: Any) -> Any:
@@ -1046,6 +1122,14 @@ def shell() -> None:
             pass  # --help and usage errors call sys.exit; keep the session alive
         except Exception as e:  # noqa: BLE001 - one failed command must not kill the shell
             console.print(f"[red]{type(e).__name__}: {e}[/]")
+
+
+@app.command("free-gpu", rich_help_panel="Episode")
+def free_gpu_cmd() -> None:
+    """Unload videoMaker's models from the GPU now (Ollama keep_alive=0). Runs automatically on exit."""
+    freed = free_gpu()
+    console.print(f"[green]Freed GPU[/]: unloaded {', '.join(freed)}" if freed
+                  else "[dim]No videoMaker models are loaded (nothing to free).[/]")
 
 
 config_app = typer.Typer(help="Read or change an episode's config.yaml", no_args_is_help=True)
