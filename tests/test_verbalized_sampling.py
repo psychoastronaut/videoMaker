@@ -4,7 +4,25 @@ concept choice toward diverse, atypical-but-clean ideas instead of mode-collapse
 
 from __future__ import annotations
 
-from src.package import parse_vs_items, score_title, select_concepts, vs_penalty
+from src.package import llm_copy, parse_vs_items, score_title, select_concepts, vs_penalty
+
+
+class _FakeLLM:
+    """Records each json() call and answers the thumb / titles / description prompts in turn."""
+
+    ok = True
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def json(self, system: str, user: str, max_tokens: int = 1200, timeout=None, schema=None):
+        self.calls.append({"user": user, "schema": schema})
+        if "title candidates" in user:
+            return {"titles": [{"pattern": "p", "title": "An odd sharp angle", "probability": 0.05},
+                               {"pattern": "p", "title": "The obvious recap", "probability": 0.9}]}
+        if "video thumbnails" in user:
+            return {"headline": ["X"], "figure": {}, "contrast": [], "concepts": []}
+        return {}
 
 
 def test_vs_penalty_rewards_atypical_and_ignores_missing() -> None:
@@ -28,6 +46,18 @@ def test_select_concepts_spans_the_distribution() -> None:
     assert picks[0] == "obvious" and "weird" in picks  # typical first, then the atypical one
     assert select_concepts([("x", None), ("y", None)], 3) == ["x", "y"]  # no probs -> source order
     assert select_concepts([], 3) == []
+
+
+def test_llm_copy_titles_use_a_probability_schema() -> None:
+    """VS must constrain the titles call to a schema that requires 'probability', so the model
+    returns it (a free json_object reply drops the field); the probs then reach title_probs."""
+    llm = _FakeLLM()
+    gen = llm_copy(llm, "A mirror ground 2.2 um too flat.", {}, "en", n_titles=8,
+                   vs={"enabled": True, "titles": 5})
+    title_call = next(c for c in llm.calls if "title candidates" in c["user"])
+    item = title_call["schema"]["properties"]["titles"]["items"]
+    assert "probability" in item["required"]            # the model is forced to verbalize it
+    assert gen["title_probs"] == {"an odd sharp angle": 0.05, "the obvious recap": 0.9}
 
 
 def test_vs_bonus_flows_into_title_score() -> None:

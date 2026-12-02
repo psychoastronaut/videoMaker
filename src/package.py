@@ -994,6 +994,13 @@ Task: text for video thumbnails. JSON: {"headline": [up to 3 short lines, max 4 
                ) if vs_on else ""
     json_spec = '{"pattern": "id", "title": "...", "probability": 0.0}' if vs_on \
         else '{"pattern": "id", "title": "..."}'
+    # Constrain the output to a schema so the model actually returns the probability (and the full
+    # list): without it a /v1 json_object reply drops the field and truncates to a few titles.
+    title_item = {"type": "object", "required": ["title", "probability"] if vs_on else ["title"],
+                  "properties": {"pattern": {"type": "string"}, "title": {"type": "string"},
+                                 **({"probability": {"type": "number"}} if vs_on else {})}}
+    title_schema = {"type": "object", "required": ["titles"],
+                    "properties": {"titles": {"type": "array", "items": title_item}}}
     ti = llm.json(sys_, ctx + f"""
 
 Task: {nt} title candidates in the manifesto's dry, deadpan tone, at most 60 characters,
@@ -1008,7 +1015,7 @@ not state; no ALL CAPS words, no exclamation marks, no clickbait.
 Verifiable facts:
 {chr(10).join('- ' + x for x in facts_of(script))}
 JSON: {{"titles": [{json_spec}]}}""",
-                  max_tokens=max(700, nt * 60), timeout=120)
+                  max_tokens=max(700, nt * 60), timeout=120, schema=title_schema)
     raw = (ti or {}).get("titles", []) if isinstance(ti, dict) else []
     parsed = parse_vs_items(raw, "title")
     out["titles"] = [t for t, _ in parsed]
@@ -1098,7 +1105,9 @@ def run(episode_id: str, work_dir: Path, thumbs_n: int | None = None, use_llm: b
             + [(x, 0 if x == fallback[0] else 12) for x in fallback]:
         if t.lower() not in seen and t:
             seen.add(t.lower())
-            ranked.append(score_title(t, script, style, pen))
+            r = score_title(t, script, style, pen)
+            r["vs_prob"] = vs_probs.get(t.lower())  # verbalized typicality (None for rule titles)
+            ranked.append(r)
     ranked.sort(key=lambda r: (-r["score"], r["chars"]))
     ranked = select_titles(ranked, max(int(pcfg.get("titles", 8)), 6))
     pairs = pair_titles(ranked, report["thumbnails"])
