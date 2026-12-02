@@ -393,6 +393,19 @@ def _open(c: Cand) -> Image.Image:
     return Image.open(c.path).convert("RGBA")
 
 
+def _photographic(path: Path) -> bool:
+    """True for a real photograph, False for a flat graphic (diagram, icon, screenshot): the taped
+    print in an analog thumbnail must be a photo, never a schematic. Photos carry thousands of fine
+    colour gradations; vector art and UI screenshots posterise to a few dozen even when downscaled."""
+    try:
+        im = Image.open(path).convert("RGB").resize((96, 96))
+    except (OSError, ValueError):
+        return False
+    a = np.asarray(im, np.int32) >> 3  # 5 bits per channel
+    distinct = len(np.unique(a[..., 0] * 1024 + a[..., 1] * 32 + a[..., 2]))
+    return distinct >= 300
+
+
 def layout_before_after(pair: tuple[Cand, Cand, str], copy: dict[str, Any], b: dict[str, Any],
                         ep: Path, variant: int = 0) -> Thumb:
     left, right, how = pair
@@ -572,17 +585,21 @@ def layout_analog(c: Cand | None, copy: dict[str, Any], b: dict[str, Any], ep: P
             ban.tape(base, pcx + pr.width * 0.26, pcy - pr.height * 0.52, rng.uniform(8, 20), seed=seed + 1)
             images.append({"role": "subject", **c.info(ep)})
 
-    # headline on a torn paper note (flat, so it stays legible; dark ink on light paper)
-    note_w, note_h = 700, 470
+    # headline on a torn paper note (flat, so it stays legible; dark ink on light paper). With no
+    # photo the note grows and centres, so the thumbnail is a clean bench note rather than half-empty.
+    placed = bool(images)
+    note_w, note_h = (700, 470) if placed else (860, 560)
     note = ban.paper(note_w, note_h, "graph", seed=seed + 2)
-    lines, size, bw, bh, lh = fit_wrapped(lines, note_w - 120, note_h - 150, 150, 56, max_lines=3)
+    lines, size, bw, bh, lh = fit_wrapped(lines, note_w - 120, note_h - 150, 170 if placed else 230,
+                                          56, max_lines=3)
     if not size:
         return None
     nd = ImageDraw.Draw(note, "RGBA")
     fnt = theme.font(size, True)
     stroke = max(round(size * 0.04), 1)
     ink_col = (26, 32, 58)
-    tx0, ty0 = (note_w - bw) // 2, 70
+    # centre the headline in the sheet when there is no photo, so a short line fills the big note
+    tx0, ty0 = (note_w - bw) // 2, 70 if placed else max(70, (note_h - bh) // 2 - 20)
     for i, ln in enumerate(lines):
         bb = nd.textbbox((0, 0), ln, font=fnt, stroke_width=stroke)
         nd.text((tx0 - bb[0], ty0 - bb[1] + i * lh), ln, font=fnt, fill=ink_col + (255,),
@@ -592,7 +609,7 @@ def layout_analog(c: Cand | None, copy: dict[str, Any], b: dict[str, Any], ep: P
     if accent and ty0 + bh + 18 + 60 < note_h - 18:
         ban.ink(note, (tx0, ty0 + bh + 18), accent[:26], max(size // 2, 40), ban.RED,
                 underline=True, rng=rng)
-    ncx, ncy = (360 if left_note else W - 360), H // 2 + 20
+    ncx, ncy = ((360 if left_note else W - 360) if placed else W // 2), H // 2 + 20
     ban.put(base, note, ncx, ncy, 0.0)
     ban.tape(base, ncx - note_w * 0.30, ncy - note_h * 0.5, rng.uniform(-10, -4), seed=seed + 3)
     ban.tape(base, ncx + note_w * 0.30, ncy - note_h * 0.5, rng.uniform(4, 10), seed=seed + 4)
@@ -759,8 +776,8 @@ def build(ep: Path, out: Path, copy: dict[str, Any], b: dict[str, Any], n: int =
     for kind, extra, variant in layouts:
         thumb: Thumb | None = None
         for attempt in range(2):
-            if kind == "analog":  # real photos only: a neon schematic print clashes with the bench
-                c = _pick(photos, used, lambda c: c.origin == "raw/images")
+            if kind == "analog":  # real photos only: a flat schematic print clashes with the bench
+                c = _pick(photos, used, lambda c: c.origin == "raw/images" and _photographic(c.path))
                 thumb = layout_analog(c, copy, b, ep, variant)
             elif kind == "before_after":
                 thumb = layout_before_after(extra, copy, b, ep, variant)

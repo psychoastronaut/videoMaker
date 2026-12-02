@@ -6,8 +6,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
+from PIL import Image, ImageDraw
+
 from src import theme
-from src.thumbs import H, W, block_contrast, layout_analog
+from src.thumbs import H, W, _photographic, block_contrast, layout_analog
 
 BRAND = {"name": "Psycho Astronaut", "colors": {}, "thumbnail": {"style": "analog"}}
 COPY = {"headline": ["Ground too flat", "by 2.2 micrometers"],
@@ -40,6 +43,20 @@ def test_analog_thumb_is_deterministic() -> None:
 
 def test_analog_needs_a_headline() -> None:
     assert layout_analog(None, {"headline": []}, BRAND, Path("."), variant=0) is None
+
+
+def test_photographic_rejects_flat_graphics(tmp_path: Path) -> None:
+    """The taped print must be a photo: a flat diagram/icon/screenshot is rejected, a photo kept."""
+    g = Image.new("RGB", (200, 200), (20, 24, 40))     # a few solid colours, like a neon schematic
+    d = ImageDraw.Draw(g)
+    d.rectangle((40, 60, 160, 140), outline=(0, 255, 120), width=8)
+    d.rectangle((110, 80, 150, 120), fill=(255, 0, 200))
+    g.save(gp := tmp_path / "schematic.png")
+    assert not _photographic(gp)
+
+    arr = np.random.default_rng(1).integers(0, 255, (200, 200, 3)).astype("uint8")  # photo-like
+    Image.fromarray(arr).save(pp := tmp_path / "photo.png")
+    assert _photographic(pp)
 
 
 def test_analog_headline_stays_inside_the_frame() -> None:
