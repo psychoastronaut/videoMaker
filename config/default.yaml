@@ -317,6 +317,8 @@ cutouts:
   models: ["birefnet-general-lite", "isnet-general-use", "u2net"]   # MIT/Apache models, fallback chain
   rembg_num_threads: 4
   max_cutout_height_ratio: 0.45   # cutout height as a fraction of the frame height
+  max_component_gap: 0.12         # drop a big matte fragment detached from the subject by more
+                                  # than this fraction of the frame diagonal (floating "sticker")
   callout_font_size: 46           # badge text
   lower_third_font_size: 48
   grid_bg_opacity: 0.15

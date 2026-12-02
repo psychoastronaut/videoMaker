@@ -329,6 +329,44 @@ def refine_alpha(alpha: np.ndarray, lo: float = 0.2, hi: float = 0.8,
     return np.clip(out, 0, 1)
 
 
+def drop_detached_fragments(alpha: np.ndarray, max_gap: float = 0.12, min_frac: float = 0.15,
+                            min_main: float = 0.05) -> tuple[np.ndarray, dict[str, Any]]:
+    """Zero big components that sit far from the largest one.
+
+    ``refine_alpha`` already removes *small* fragments, but a torn "floating sticker"
+    chunk can be large enough to survive and still read as garbage pasted onto the scene.
+    A real subject stays connected or adjacent; a detached fragment sits across a wide
+    empty gap. Any component at least ``min_frac`` of the largest whose nearest-pixel gap
+    to it exceeds ``max_gap`` (fraction of the frame diagonal) is dropped.
+    Returns (alpha, {"dropped": n, "component_gap": worst_kept_or_dropped_gap})."""
+    from scipy import ndimage as ndi
+
+    binary = alpha > 0.5
+    labels, n = ndi.label(binary)
+    if n <= 1:
+        return alpha, {"detached_dropped": 0, "component_gap": 0.0}
+    sizes = ndi.sum(binary, labels, index=np.arange(1, n + 1))
+    main = int(np.argmax(sizes)) + 1
+    if sizes[main - 1] < min_main * binary.size:
+        # no dominant subject (everything is a fragment): leave it for the fragmented-mask
+        # gate rather than "healing" it down to a single sliver
+        return alpha, {"detached_dropped": 0, "component_gap": 0.0}
+    diag = float(np.hypot(*binary.shape))
+    dist = ndi.distance_transform_edt(labels != main)  # distance to the main component
+    out = alpha.copy()
+    dropped, worst = 0, 0.0
+    for lab in range(1, n + 1):
+        if lab == main or sizes[lab - 1] < sizes[main - 1] * min_frac:
+            continue  # the main blob, or a small fragment refine_alpha already keeps
+        comp = labels == lab
+        gap = float(dist[comp].min()) / diag
+        worst = max(worst, gap)
+        if gap > max_gap:
+            out[comp] = 0.0
+            dropped += 1
+    return out, {"detached_dropped": dropped, "component_gap": round(worst, 4)}
+
+
 def defringe(rgb: np.ndarray, alpha: np.ndarray, solid: float = 0.97) -> np.ndarray:
     """Replace colours of non-solid (edge) pixels by the nearest solid pixel's colour, which
     removes the old-background halo."""
@@ -372,10 +410,13 @@ def clean_cutout(raw: Image.Image, cfg: dict[str, Any]) -> tuple[Image.Image, di
     alpha0 = rgba[..., 3].astype(np.float32) / 255
     before = mask_stats(alpha0)
     alpha = refine_alpha(alpha0, feather=float(cfg.get("feather_px", 1.5)))
+    alpha, detached = drop_detached_fragments(
+        alpha, max_gap=float(cfg.get("max_component_gap", 0.12)))
     rgb = defringe(rgba[..., :3], alpha)
     out = np.dstack([rgb, (alpha * 255).round().astype(np.uint8)])
     stats = mask_stats(alpha)
     stats["uncertain_frac_raw"] = before["uncertain_frac"]
+    stats.update(detached)
     stats = {k: round(v, 4) if isinstance(v, float) else v for k, v in stats.items()}
     reason = ""
     if stats["coverage"] < float(cfg.get("min_coverage", MIN_SUBJECT_COVERAGE)):

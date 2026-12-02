@@ -69,6 +69,32 @@ def test_gate_accepts_clean_and_rejects_bad_masks() -> None:
     assert "fragmented" in s5.clean_cutout(Image.fromarray(frag), cfg)[2]
 
 
+def test_gate_drops_detached_floating_fragment() -> None:
+    # Regression: ep-hubble beat 39 astronaut matte kept a big torn chunk in the opposite
+    # corner (2 large components, wide gap) and it was pasted onto the scene as a floating
+    # sticker. refine_alpha keeps both (each > 15% area); the gap must drop the far one.
+    a = np.zeros((400, 400, 4), np.uint8)
+    a[240:380, 240:380] = (10, 20, 30, 255)   # main subject, bottom-right
+    a[20:140, 20:120] = (10, 20, 30, 255)      # detached fragment, top-left corner
+    out, stats, reason = s5.clean_cutout(Image.fromarray(a), {})
+    alpha = np.asarray(out)[..., 3]
+    assert alpha[80, 70] == 0                   # floating fragment removed
+    assert alpha[310, 310] > 250                # main subject kept
+    assert stats["detached_dropped"] >= 1
+    assert reason == ""                         # a clean single subject remains -> real cutout
+
+
+def test_gate_keeps_two_adjacent_subjects() -> None:
+    # Two people standing together: large components, small gap -> both must survive.
+    a = np.zeros((300, 400, 4), np.uint8)
+    a[80:240, 60:170] = (10, 20, 30, 255)
+    a[80:240, 180:300] = (10, 20, 30, 255)     # adjacent, ~10px gap
+    out, stats, _ = s5.clean_cutout(Image.fromarray(a), {})
+    alpha = np.asarray(out)[..., 3]
+    assert alpha[160, 110] > 250 and alpha[160, 240] > 250
+    assert stats["detached_dropped"] == 0
+
+
 def test_dark_and_uniform_backgrounds_detected() -> None:
     dark = Image.new("RGB", (400, 300), (3, 3, 6))
     dark.paste((250, 250, 250), (150, 100, 250, 200))
