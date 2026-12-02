@@ -10,6 +10,7 @@ image came from.
 
 from __future__ import annotations
 
+import random
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +26,7 @@ W, H = 1280, 720
 MAX_BYTES = 2_000_000
 MARGIN = 48
 IMG_EXT = {".jpg", ".jpeg", ".png", ".webp"}
-LAYOUTS = ("before_after", "big_number", "stamp", "hero")
+LAYOUTS = ("before_after", "big_number", "stamp", "hero", "analog")
 MIN_MAIN_PX = 72          # smallest main text (at 1280 wide); ~9.6 px when shown 170 px wide
 MIN_CONTRAST = 4.5
 
@@ -535,6 +536,92 @@ def layout_hero(c: Cand, copy: dict[str, Any], b: dict[str, Any], ep: Path,
                  note="cut-out" if cut else "photo card (no cached cut-out)")
 
 
+def layout_analog(c: Cand | None, copy: dict[str, Any], b: dict[str, Any], ep: Path,
+                  variant: int = 0) -> Thumb | None:
+    """Brand 'analog post-mortem' thumbnail: a dark bench with a torn paper note carrying the
+    headline in dark ink, a taped print of the subject, a sticky, tape and film grain. It matches
+    the channel's analog banner/avatar and skips the terminal HUD frame (its own ``finish`` instead).
+    """
+    from src import brand_analog as ban
+    from src import brand_assets
+
+    lines = [str(s).upper() for s in (copy.get("headline") or [])[:3] if str(s).strip()]
+    if not lines:
+        return None
+    pal = brand_assets.art_palette(b)
+    seed = 17 + variant * 13
+    rng = random.Random(seed)
+    base = ban.desk((W, H), pal, seed=seed).convert("RGBA")
+    left_note = variant % 2 == 0  # headline note left, print right (alternated per variant)
+
+    # taped print of the subject: keeps a real photograph in the thumbnail
+    images: list[dict[str, Any]] = []
+    if c is not None:
+        try:
+            photo: Image.Image | None = fill_crop(_open(c).convert("RGB"), 500, 400, (0.5, 0.42))
+        except (OSError, ValueError):
+            photo = None
+        if photo is not None:
+            pr = Image.new("RGBA", (photo.width + 36, photo.height + 70), (236, 230, 212, 255))
+            pr.paste(photo, (18, 18))
+            cap = str((copy.get("figure") or {}).get("caption") or "fig. observed")[:22]
+            ban.ink(pr, (22, photo.height + 26), cap, 30, ban.PENCIL, rng=rng)
+            pcx, pcy = (W - 320 if left_note else 320), 300
+            ban.put(base, pr, pcx, pcy, rng.uniform(-6, 6))
+            ban.tape(base, pcx - pr.width * 0.26, pcy - pr.height * 0.52, rng.uniform(-20, -8), seed=seed)
+            ban.tape(base, pcx + pr.width * 0.26, pcy - pr.height * 0.52, rng.uniform(8, 20), seed=seed + 1)
+            images.append({"role": "subject", **c.info(ep)})
+
+    # headline on a torn paper note (flat, so it stays legible; dark ink on light paper)
+    note_w, note_h = 700, 470
+    note = ban.paper(note_w, note_h, "graph", seed=seed + 2)
+    lines, size, bw, bh, lh = fit_wrapped(lines, note_w - 120, note_h - 150, 150, 56, max_lines=3)
+    if not size:
+        return None
+    nd = ImageDraw.Draw(note, "RGBA")
+    fnt = theme.font(size, True)
+    stroke = max(round(size * 0.04), 1)
+    ink_col = (26, 32, 58)
+    tx0, ty0 = (note_w - bw) // 2, 70
+    for i, ln in enumerate(lines):
+        bb = nd.textbbox((0, 0), ln, font=fnt, stroke_width=stroke)
+        nd.text((tx0 - bb[0], ty0 - bb[1] + i * lh), ln, font=fnt, fill=ink_col + (255,),
+                stroke_width=stroke, stroke_fill=ink_col + (255,))
+    accent = str((copy.get("figure") or {}).get("value")
+                 or (copy.get("contrast") or [""])[-1] or "").strip()
+    if accent and ty0 + bh + 18 + 60 < note_h - 18:
+        ban.ink(note, (tx0, ty0 + bh + 18), accent[:26], max(size // 2, 40), ban.RED,
+                underline=True, rng=rng)
+    ncx, ncy = (360 if left_note else W - 360), H // 2 + 20
+    ban.put(base, note, ncx, ncy, 0.0)
+    ban.tape(base, ncx - note_w * 0.30, ncy - note_h * 0.5, rng.uniform(-10, -4), seed=seed + 3)
+    ban.tape(base, ncx + note_w * 0.30, ncy - note_h * 0.5, rng.uniform(4, 10), seed=seed + 4)
+    bx, by = int(ncx - note_w / 2 + tx0), int(ncy - note_h / 2 + ty0)
+    blocks = [TextBlock(lines, size, (bx, by, bx + bw, by + bh), ink_col, "main")]
+
+    # a sticky, a ring stain and extra tape fill the bench
+    contrast = copy.get("contrast") or []
+    word = str(contrast[0]) if contrast else ("note" if accent else "")
+    if word:
+        st = ban.sticky(word.upper()[:10], 220, 200, seed=seed + 5, size=46)
+        scx = 170 if left_note else W - 170
+        ban.put(base, st, scx, H - 150, rng.uniform(-8, 8))
+        ban.tape(base, scx, H - 245, rng.uniform(-10, 10), 90, 34, seed=seed + 6)
+    ban.ring_stain(base, W * (0.80 if left_note else 0.20), H * 0.80, 54, seed=seed + 7)
+
+    # brand marker: the visor avatar + the hand-labelled channel name (no neon HUD here)
+    av = _avatar(b, 108)
+    if av is not None:
+        ax = W - 150 if left_note else 42
+        base.alpha_composite(av, (ax, 28))
+        if not left_note:  # label only under a left-side avatar, where it will not run off-frame
+            ban.ink(base, (ax, 148), str(b.get("name") or "").upper()[:16], 28, (210, 214, 224),
+                    rng=rng)
+
+    out = ban.finish(base, seed, vig=0.52, grain=5.0).convert("RGBA")
+    return Thumb("analog", out, blocks, images, lines, note="analog post-mortem")
+
+
 # --------------------------------------------------------------------------- checks / output
 
 
@@ -643,24 +730,28 @@ def build(ep: Path, out: Path, copy: dict[str, Any], b: dict[str, Any], n: int =
     photos = [c for c in cands if c.origin == "raw/images"]
     cuts = [c for c in cands if c.origin != "raw/images"]
     used: set[Path] = set()
-    pair = find_pair(photos)
-    plan: list[tuple[str, Any]] = []
-    if pair:
-        plan.append(("before_after", pair))
-    if (copy.get("figure") or {}).get("value"):
-        plan.append(("big_number", None))
-    if len(copy.get("contrast") or []) >= 2:
-        plan.append(("stamp", None))
-    plan.append(("hero", None))
+    style = str((b.get("thumbnail", {}) or {}).get("style") or "classic").lower()
     layouts: list[tuple[str, Any, int]] = []
-    for kind, extra in plan:
-        layouts.append((kind, extra, 0))
-    i = 0
-    while len(layouts) < n and plan:  # pad with variants (mirrored, other image)
-        kind, extra = plan[i % len(plan)]
-        layouts.append((kind, extra, 1 + i // len(plan)))
-        i += 1
-    layouts = layouts[:max(n, 1)]
+    if style == "analog":  # brand analog-bench look: n seeded variants of the one layout
+        layouts = [("analog", None, v) for v in range(n)]
+    else:
+        pair = find_pair(photos)
+        plan: list[tuple[str, Any]] = []
+        if pair:
+            plan.append(("before_after", pair))
+        if (copy.get("figure") or {}).get("value"):
+            plan.append(("big_number", None))
+        if len(copy.get("contrast") or []) >= 2:
+            plan.append(("stamp", None))
+        plan.append(("hero", None))
+        for kind, extra in plan:
+            layouts.append((kind, extra, 0))
+        i = 0
+        while len(layouts) < n and plan:  # pad with variants (mirrored, other image)
+            kind, extra = plan[i % len(plan)]
+            layouts.append((kind, extra, 1 + i // len(plan)))
+            i += 1
+        layouts = layouts[:max(n, 1)]
     for old in out.glob("thumb_*.jpg"):
         old.unlink()
     items: list[dict[str, Any]] = []
@@ -668,7 +759,10 @@ def build(ep: Path, out: Path, copy: dict[str, Any], b: dict[str, Any], n: int =
     for kind, extra, variant in layouts:
         thumb: Thumb | None = None
         for attempt in range(2):
-            if kind == "before_after":
+            if kind == "analog":
+                c = _pick(photos, used) or _pick(cuts, used)
+                thumb = layout_analog(c, copy, b, ep, variant)
+            elif kind == "before_after":
                 thumb = layout_before_after(extra, copy, b, ep, variant)
             elif kind == "big_number":
                 c = _pick(photos, used, lambda c: c.center >= 0.0)
@@ -689,9 +783,12 @@ def build(ep: Path, out: Path, copy: dict[str, Any], b: dict[str, Any], n: int =
             continue
         for im in thumb.images:
             used.add(ep / im["path"] if not Path(im["path"]).is_absolute() else Path(im["path"]))
-        thumb.image = thumb_style.hud_frame(thumb.image, thumb_style.palette(b))
-        tag = draw_tag(thumb.image, b)
-        blocks = thumb.blocks + ([tag] if tag else [])
+        if thumb.layout == "analog":  # analog style brings its own finish; no terminal HUD/tag
+            blocks = thumb.blocks
+        else:
+            thumb.image = thumb_style.hud_frame(thumb.image, thumb_style.palette(b))
+            tag = draw_tag(thumb.image, b)
+            blocks = thumb.blocks + ([tag] if tag else [])
         chk = check(thumb.image, blocks)
         name = f"thumb_{len(items) + 1}_{thumb.layout}.jpg"
         saved = save_jpeg_under(thumb.image, out / name)
