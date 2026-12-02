@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import json
 import os
 import sys
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -358,6 +361,38 @@ def _run_log(work: Path, stage: str, seconds: float, status: str, extra: dict[st
         pass
 
 
+def _elapsed_str(seconds: float) -> str:
+    """A short mm:ss-style elapsed label, e.g. 0m00s, 1m05s, 10m00s."""
+    s = int(seconds)
+    return f"{s // 60}m{s % 60:02d}s"
+
+
+@contextlib.contextmanager
+def _heartbeat(label: str, every: float = 15.0) -> Iterator[None]:
+    """Emit a dim 'still working' line with the elapsed time every ``every`` seconds during a long,
+    quiet stage, so a silent phase (model load, download, a single long ffmpeg) never looks frozen.
+    Interactive terminals only (piped/dashboard runs stay clean); the timer stops when the stage
+    returns. Set VIDEOMAKER_NO_HEARTBEAT to switch it off."""
+    if not console.is_terminal or os.environ.get("VIDEOMAKER_NO_HEARTBEAT"):
+        yield
+        return
+    stop = threading.Event()
+    start = time.monotonic()
+    spin = itertools.cycle("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+
+    def beat() -> None:
+        while not stop.wait(every):
+            console.print(f"  [dim]{next(spin)} {label} — still working "
+                          f"({_elapsed_str(time.monotonic() - start)})…[/]")
+
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+
+
 def _execute(stage: Stage, episode_id: str, work: Path, **kwargs: Any) -> Any:
     console.print(Panel(f"[bold cyan]Running: {stage.title}[/]", title="Stage"))
     # Stage 4 may downgrade a stock beat to local media (it edits source_id/primary_source).
@@ -366,7 +401,8 @@ def _execute(stage: Stage, episode_id: str, work: Path, **kwargs: Any) -> Any:
     unedited_before = stage.key == "fetch" and not plan_is_hand_edited(work)
     t0 = time.time()
     try:
-        result = _stage_func(stage)(episode_id, work, **kwargs)
+        with _heartbeat(stage.title):
+            result = _stage_func(stage)(episode_id, work, **kwargs)
         _run_log(work, stage.key, time.time() - t0, "ok", kwargs)
     except Exception as e:
         _run_log(work, stage.key, time.time() - t0, "error", kwargs, str(e)[:300])
@@ -382,7 +418,7 @@ def _execute(stage: Stage, episode_id: str, work: Path, **kwargs: Any) -> Any:
         _save_state(work, state)
     if stage.key == "fetch":
         _vision_after_fetch(episode_id, work)
-    console.print(f"[bold green]{stage.title} complete[/]")
+    console.print(f"[bold green]{stage.title} complete[/] [dim]({_elapsed_str(time.time() - t0)})[/]")
     return result
 
 
