@@ -294,7 +294,8 @@ def validate_copy(raw: dict[str, Any], script: str, lang: str) -> dict[str, Any]
     have = content_stems(script)
     out["contrast"] = words if len(words) == 2 and all(
         stem(w) in have and len(w.split()) == 1 for w in words) else []
-    out["concepts"] = [str(c)[:80] for c in (raw.get("concepts") or [])][:3]
+    out["concepts"] = select_concepts(
+        [(t[:80], p) for t, p in parse_vs_items(raw.get("concepts"), "concept")], 3)
     return out
 
 
@@ -903,9 +904,66 @@ def facts_of(script: str, n: int = 8) -> list[str]:
     return [x for x in sentences_of(script) if numbers_in(x)][:n]
 
 
-def llm_copy(llm: Any, script: str, b: dict[str, Any], lang: str, n_titles: int = 8
-             ) -> dict[str, Any]:
-    """One LLM call each for thumbnail text, titles and description pieces (best effort)."""
+def vs_penalty(prob: float | None, weight: float) -> int:
+    """Verbalized-Sampling ranking bonus, expressed as a (negative) title penalty: an atypical
+    candidate (low verbalized probability) gets a bonus so it is not buried under mode-collapsed
+    "safe" titles; a typical one (high probability) gets ~0, and no data (None) gets 0. The quality
+    penalties inside score_title still apply on top, so the bonus never rescues a clickbait or
+    false-fact title."""
+    if prob is None:
+        return 0
+    p = max(0.0, min(1.0, float(prob)))
+    return -round(float(weight) * (1.0 - p) * 60)
+
+
+def parse_vs_items(raw: Any, text_key: str) -> list[tuple[str, float | None]]:
+    """Parse a Verbalized-Sampling list ([{<text_key>, probability}] or plain strings) into
+    (text, probability) pairs; probability is None for plain strings or out-of-range values."""
+    out: list[tuple[str, float | None]] = []
+    for x in raw if isinstance(raw, list) else []:
+        if isinstance(x, dict):
+            t = str(x.get(text_key, "")).strip().strip('"')
+            p = x.get("probability")
+            p = float(p) if isinstance(p, (int, float)) and 0.0 <= float(p) <= 1.0 else None
+        elif isinstance(x, str):
+            t, p = x.strip().strip('"'), None
+        else:
+            continue
+        if t:
+            out.append((t, p))
+    return out
+
+
+def select_concepts(items: list[tuple[str, float | None]], n: int = 3) -> list[str]:
+    """Pick `n` thumbnail concepts spanning the verbalized distribution: the most typical one plus
+    the most atypical (creative) ones, so the thumbnails are not all the same obvious idea.
+    Falls back to source order when probabilities are missing."""
+    if not items:
+        return []
+    with_p = [(t, p) for t, p in items if p is not None]
+    if len(with_p) < 2:
+        return [t for t, _ in items][:n]
+    by_p = sorted(with_p, key=lambda tp: tp[1])
+    picks = [by_p[-1][0]]                 # the safe, most-typical concept first
+    for t, _ in by_p:                     # then the most atypical (lowest p), for variety
+        if t not in picks:
+            picks.append(t)
+        if len(picks) >= n:
+            break
+    return picks[:n]
+
+
+def llm_copy(llm: Any, script: str, b: dict[str, Any], lang: str, n_titles: int = 8,
+             vs: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One LLM call each for thumbnail text, titles and description pieces (best effort).
+
+    With Verbalized Sampling (``vs``) the title and thumbnail-concept prompts ask for a set of
+    candidates each with a verbalized probability, so the pool is diverse rather than mode-collapsed;
+    the probabilities feed title ranking (``vs_penalty``) and concept choice (``select_concepts``)."""
+    vs = vs or {}
+    vs_on = vs.get("enabled", "auto") is not False
+    kc = int(vs.get("concepts", 8)) if vs_on else 3
+    nt = max(int(vs.get("titles", 15)), n_titles) if vs_on else n_titles
     name = LANG_NAMES.get(lang, lang)
     sys_ = (f"You are a careful YouTube packaging editor. Write in {name}. Use ONLY facts that "
             "the script states; never invent numbers, names or claims. Reply with JSON only.\n"
@@ -913,35 +971,48 @@ def llm_copy(llm: Any, script: str, b: dict[str, Any], lang: str, n_titles: int 
     script = digitize(script)
     ctx = "SCRIPT:\n" + script[:7000]
     out: dict[str, Any] = {}
+    concepts_spec = (f'[{kc} objects {{"concept": a short visual description of a striking image '
+                     'for the thumbnail, "probability": your 0-1 estimate of how obvious/typical '
+                     'that image is}}; sample the FULL range — deliberately include unexpected, '
+                     'specific, cinematic angles with LOW probability, not only the obvious shot]'
+                     ) if vs_on else \
+        "[up to 3 short visual descriptions of the most striking image for the thumbnail]"
     t = llm.json(sys_, ctx + """
 
 Task: text for video thumbnails. JSON: {"headline": [up to 3 short lines, max 4 words each],
 "figure": {"value": "number plus unit exactly as in the script", "caption": ["2-4 words that say what the number measures, e.g. too flat"]} or {},
 "contrast": ["word", "opposite word"] (two single words the script uses, e.g. perfect/wrong) or [],
-"concepts": [up to 3 short visual descriptions of the most striking image for the thumbnail]}""",
+"concepts": """ + concepts_spec + "}",
                  max_tokens=500, timeout=90)
     out["thumb"] = t if isinstance(t, dict) else {}
     pats = (b.get("title_style", {}) or {}).get("patterns")
     pats = pats if isinstance(pats, dict) and pats else PATTERNS
     plist = "\n".join(f"- {k}: {v}" for k, v in pats.items())
+    vs_line = ("Verbalized Sampling: sample the FULL distribution of good titles — give each a "
+               '"probability" in [0,1] for how obvious/typical it is, and deliberately include '
+               "sharp, unexpected, LOW-probability angles, not just the safe phrasings.\n"
+               ) if vs_on else ""
+    json_spec = '{"pattern": "id", "title": "...", "probability": 0.0}' if vs_on \
+        else '{"pattern": "id", "title": "..."}'
     ti = llm.json(sys_, ctx + f"""
 
-Task: {n_titles} title candidates in the manifesto's dry, deadpan tone, at most 60 characters,
+Task: {nt} title candidates in the manifesto's dry, deadpan tone, at most 60 characters,
 35-55 is best. Write AT LEAST ONE title for EACH of these patterns (set "pattern" to its id):
 {plist}
 Also make sure one title is plain and search-friendly (names the subject, e.g. the object or
 event) and one creates curiosity (a statement and its turn).
-Hard rules: every fact must be stated in the script; use at most ONE fact (a number or a name)
+{vs_line}Hard rules: every fact must be stated in the script; use at most ONE fact (a number or a name)
 per title; NEVER combine or recompute numbers; a number may only appear together with the unit or
 noun the script uses for it (verifiable facts below); never claim a cause or cost the script does
 not state; no ALL CAPS words, no exclamation marks, no clickbait.
 Verifiable facts:
 {chr(10).join('- ' + x for x in facts_of(script))}
-JSON: {{"titles": [{{"pattern": "id", "title": "..."}}]}}""",
-                  max_tokens=700, timeout=120)
+JSON: {{"titles": [{json_spec}]}}""",
+                  max_tokens=max(700, nt * 60), timeout=120)
     raw = (ti or {}).get("titles", []) if isinstance(ti, dict) else []
-    out["titles"] = [str(x.get("title") if isinstance(x, dict) else x).strip().strip('"')
-                     for x in raw if isinstance(x, (str, dict))]
+    parsed = parse_vs_items(raw, "title")
+    out["titles"] = [t for t, _ in parsed]
+    out["title_probs"] = {t.lower(): p for t, p in parsed if p is not None}
     d = llm.json(sys_, ctx + """
 
 Task: YouTube description pieces. JSON: {"hook": "2-3 COMPLETE sentences that make a viewer curious,
@@ -1007,7 +1078,8 @@ def run(episode_id: str, work_dir: Path, thumbs_n: int | None = None, use_llm: b
         if not llm.ok:
             console.print("  [yellow]package: LLM unavailable, using rules[/]")
             llm = None
-    gen = llm_copy(llm, script, b, lang, int(pcfg.get("titles", 8))) if llm else {}
+    vscfg = pcfg.get("verbalized_sampling") or {}
+    gen = llm_copy(llm, script, b, lang, int(pcfg.get("titles", 8)), vs=vscfg) if llm else {}
     rules = rule_copy(script, title, lang)
     tcopy = merge_copy(validate_copy(gen.get("thumb", {}), script, lang), rules)
     report = thumbs.build(ep, out, tcopy, b, n, cfg, use_siglip=use_siglip and bool(
@@ -1017,11 +1089,13 @@ def run(episode_id: str, work_dir: Path, thumbs_n: int | None = None, use_llm: b
     mx = int(style.get("max_chars") or 60)
     raw_titles = list(gen.get("titles") or [])
     source = "llm" if raw_titles else "rules"
+    vs_probs = gen.get("title_probs") or {}
+    vsw = float(vscfg.get("weight", 0.15))
     fallback = rule_titles(script, title, b, mx)
     seen: set[str] = set()
     ranked = []
-    for t, pen in [(x, 0) for x in raw_titles] + [(x, 0 if x == fallback[0] else 12)
-                                                  for x in fallback]:
+    for t, pen in [(x, vs_penalty(vs_probs.get(x.lower()), vsw)) for x in raw_titles] \
+            + [(x, 0 if x == fallback[0] else 12) for x in fallback]:
         if t.lower() not in seen and t:
             seen.add(t.lower())
             ranked.append(score_title(t, script, style, pen))

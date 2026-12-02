@@ -443,6 +443,11 @@ package:
   llm: true                 # false = rules only
   siglip: true              # use SigLIP to rank thumbnail images (falls back to heuristics)
   chapter_min_seconds: 10
+  verbalized_sampling:      # diverse title/thumbnail ideas (arXiv 2510.01171): the LLM returns
+    enabled: auto           # candidates with a verbalized probability. auto = on with the LLM | true | false
+    titles: 15              # title candidates to request (more variety before selection)
+    concepts: 8             # thumbnail-concept candidates to request
+    weight: 0.15            # ranking bonus for an atypical (low-probability) but clean title
 
 # Quality validation (src/validate/, docs/QUALITY.md): `validate <ep>` and the closed build loop `build <ep>`.
 validate:

@@ -9,7 +9,7 @@ and the API keys below.
 |---|---|
 | `brand` | `profile: default` (name or path of a `brands/*.yaml`; `brand: <name>` also works; env `VIDEOMAKER_BRAND` wins). Inline keys under `brand:` override profile fields. Re-run `cutouts` and `render --force` after switching |
 | `theme` | `terminal` (neon terminal look, palette from the brand; alias `psycho_terminal`) or `classic` (blue). Re-run `cutouts` after switching |
-| `package` | `enabled` true, `thumbs` 3 (1-6), `titles` 8, `llm` true, `siglip` true, `chapter_min_seconds` 10 |
+| `package` | `enabled` true, `thumbs` 3 (1-6), `titles` 8, `llm` true, `siglip` true, `chapter_min_seconds` 10, `verbalized_sampling.*` (diverse titles/thumbs via arXiv 2510.01171: `enabled` auto, `titles` 15 and `concepts` 8 candidates requested with a verbalized probability, `weight` 0.15 ranking bonus for an atypical but clean title) |
 | `pipeline` | `resolution` 1920x1080, `fps` 30, `video_codec: h264_nvenc` (auto x264 fallback), `crf` 18 (x264 -crf / NVENC -cq), `preset` p4, `x264_preset` medium, audio AAC 192k |
 | `llm` | `base_url` `http://localhost:11434/v1`, `model` `qwen2.5:14b-instruct` (use `qwen2.5:7b-instruct` on 8 GB), `structured: true` (Ollama `/api/chat` JSON schema), `num_ctx` 4096, `chunk_beats` 5, `timeout` 150, `total_timeout` 300; optional `query_model` / `pick_model` |
 | `llm.planner` | `llm` (default: 14B chunk planner), `decision` (rules + decision model, no chat LLM planning), `hybrid` (LLM plan, then decision model). Env `VIDEOMAKER_PLANNER`, `plan --planner` |
