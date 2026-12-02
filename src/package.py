@@ -1078,6 +1078,50 @@ def video_offset(cfg: dict[str, Any]) -> float:
         return 0.0
 
 
+_WEAK_HEAD = frozenset(["welcome", "intro", "introduction", "channel", "subscribe", "hello", "hi",
+                        "part", "episode", "video", "watch", "today", "update"])
+
+
+def headline_from_title(title: str) -> list[str]:
+    """A punchy thumbnail headline from a (good) title: drop a leading article and end punctuation,
+    UPPER-case it; thumbs re-wraps it into lines. Keeps the strongest clause when the title is long."""
+    t = re.sub(r"[.?!]+$", "", title.strip())
+    t = re.sub(r"^(the|a|an)\s+", "", t, flags=re.IGNORECASE)
+    if len(t) > 42:  # keep the punchiest clause of a long, two-part title
+        parts = [p.strip() for p in re.split(r"[.:;]\s+|\s+[—-]\s+", t) if p.strip()]
+        t = max(parts, key=lambda p: sum(w.lower() in _TENSION for w in p.split()) * 10 + len(p)) \
+            if parts else t
+    return [t.upper()]
+
+
+def weak_headline(lines: list[str] | None, b: dict[str, Any]) -> bool:
+    """A thumbnail headline is weak if it is empty, is basically the channel name, or is bland
+    greeting/filler with no real hook word — those make a thumbnail nobody clicks."""
+    text = " ".join(lines or []).strip().lower()
+    if not text:
+        return True
+    words = [w for w in re.findall(r"[a-zà-ÿ]+", text) if len(w) > 2]
+    if any(w in _WEAK_HEAD for w in words):
+        return True
+    name_tokens = {w for w in re.findall(r"[a-z]+", str(b.get("name") or "").lower()) if len(w) > 3}
+    content = [w for w in words if w not in STOP and w not in _WEAK_HEAD]
+    if name_tokens and name_tokens.issubset(set(words)) and len(content) <= len(name_tokens):
+        return True  # just the channel name
+    return len(content) < 2  # too little substance to read
+
+
+def strong_headline(lines: list[str] | None, ranked: list[dict[str, Any]], b: dict[str, Any]
+                    ) -> list[str]:
+    """Guarantee a thumbnail-worthy headline: keep the LLM/rule one when it has a hook, otherwise
+    borrow the best ranked title (which already is one)."""
+    if not weak_headline(lines, b):
+        return lines or []
+    for r in ranked:
+        if r.get("score", 0) >= 55:
+            return headline_from_title(r["title"])
+    return headline_from_title(ranked[0]["title"]) if ranked else (lines or [])
+
+
 def run(episode_id: str, work_dir: Path, thumbs_n: int | None = None, use_llm: bool | None = None,
         use_siglip: bool = True) -> dict[str, Any]:
     """Stage 7: write the packaging files into ``out/``."""
@@ -1104,9 +1148,7 @@ def run(episode_id: str, work_dir: Path, thumbs_n: int | None = None, use_llm: b
     gen = llm_copy(llm, script, b, lang, int(pcfg.get("titles", 8)), vs=vscfg) if llm else {}
     rules = rule_copy(script, title, lang)
     tcopy = merge_copy(validate_copy(gen.get("thumb", {}), script, lang), rules)
-    report = thumbs.build(ep, out, tcopy, b, n, cfg, use_siglip=use_siglip and bool(
-        pcfg.get("siglip", True)))
-    # titles
+    # Rank titles BEFORE the thumbnails, so a weak thumbnail headline can borrow the best title.
     style = b.get("title_style", {}) or {}
     mx = int(style.get("max_chars") or 60)
     raw_titles = list(gen.get("titles") or [])
@@ -1125,6 +1167,9 @@ def run(episode_id: str, work_dir: Path, thumbs_n: int | None = None, use_llm: b
             ranked.append(r)
     ranked.sort(key=lambda r: (-r["score"], r["chars"]))
     ranked = select_titles(ranked, max(int(pcfg.get("titles", 8)), 6))
+    tcopy["headline"] = strong_headline(tcopy.get("headline"), ranked, b)
+    report = thumbs.build(ep, out, tcopy, b, n, cfg, use_siglip=use_siglip and bool(
+        pcfg.get("siglip", True)))
     pairs = pair_titles(ranked, report["thumbnails"])
     # chapters
     try:

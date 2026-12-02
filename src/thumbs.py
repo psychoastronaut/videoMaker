@@ -567,8 +567,11 @@ def layout_analog(c: Cand | None, copy: dict[str, Any], b: dict[str, Any], ep: P
     base = ban.desk((W, H), pal, seed=seed).convert("RGBA")
     left_note = variant % 2 == 0  # headline note left, print right (alternated per variant)
 
-    # taped print of the subject: keeps a real photograph in the thumbnail
+    # the "subject" on one side: a real photo (taped print) when the episode has one, otherwise the
+    # big brand visor as a hero — so a photo-less thumbnail is still a balanced card, never empty.
     images: list[dict[str, Any]] = []
+    side_x = W - 320 if left_note else 320
+    filled = False
     if c is not None:
         try:
             photo: Image.Image | None = fill_crop(_open(c).convert("RGB"), 500, 400, (0.5, 0.42))
@@ -579,64 +582,70 @@ def layout_analog(c: Cand | None, copy: dict[str, Any], b: dict[str, Any], ep: P
             pr.paste(photo, (18, 18))
             cap = str((copy.get("figure") or {}).get("caption") or "fig. observed")[:22]
             ban.ink(pr, (22, photo.height + 26), cap, 30, ban.PENCIL, rng=rng)
-            pcx, pcy = (W - 320 if left_note else 320), 300
-            ban.put(base, pr, pcx, pcy, rng.uniform(-6, 6))
-            ban.tape(base, pcx - pr.width * 0.26, pcy - pr.height * 0.52, rng.uniform(-20, -8), seed=seed)
-            ban.tape(base, pcx + pr.width * 0.26, pcy - pr.height * 0.52, rng.uniform(8, 20), seed=seed + 1)
+            ban.put(base, pr, side_x, 300, rng.uniform(-6, 6))
+            ban.tape(base, side_x - pr.width * 0.26, 300 - pr.height * 0.52, rng.uniform(-20, -8), seed=seed)
+            ban.tape(base, side_x + pr.width * 0.26, 300 - pr.height * 0.52, rng.uniform(8, 20), seed=seed + 1)
             images.append({"role": "subject", **c.info(ep)})
+            filled = True
+    if not filled:
+        hero = _avatar(b, 380)  # the visor stands in for a subject on photo-less episodes
+        if hero is not None:
+            base.alpha_composite(hero, (side_x - hero.width // 2, 150))
+            ban.ink(base, (side_x - 118, 150 + hero.height + 2), str(b.get("name") or "").upper()[:18],
+                    36, (214, 218, 228), rng=rng)
+            filled = True
 
-    # headline on a torn paper note (flat, so it stays legible; dark ink on light paper). With no
-    # photo the note grows and centres, so the thumbnail is a clean bench note rather than half-empty.
-    placed = bool(images)
-    note_w, note_h = (700, 470) if placed else (860, 560)
+    # headline on a torn paper note (flat dark ink on light paper, so it always reads)
+    note_w, note_h = (700, 470) if filled else (900, 540)
     note = ban.paper(note_w, note_h, "graph", seed=seed + 2)
-    lines, size, bw, bh, lh = fit_wrapped(lines, note_w - 120, note_h - 150, 170 if placed else 230,
-                                          56, max_lines=3)
+    lines, size, bw, bh, lh = fit_wrapped(lines, note_w - 120, note_h - 150, 190, 56, max_lines=3)
     if not size:
         return None
     nd = ImageDraw.Draw(note, "RGBA")
     fnt = theme.font(size, True)
     stroke = max(round(size * 0.04), 1)
     ink_col = (26, 32, 58)
-    # centre the headline in the sheet when there is no photo, so a short line fills the big note
-    tx0, ty0 = (note_w - bw) // 2, 70 if placed else max(70, (note_h - bh) // 2 - 20)
+    tx0, ty0 = (note_w - bw) // 2, (note_h - bh) // 2 - 10  # centre the headline in the sheet
     for i, ln in enumerate(lines):
         bb = nd.textbbox((0, 0), ln, font=fnt, stroke_width=stroke)
         nd.text((tx0 - bb[0], ty0 - bb[1] + i * lh), ln, font=fnt, fill=ink_col + (255,),
                 stroke_width=stroke, stroke_fill=ink_col + (255,))
     accent = str((copy.get("figure") or {}).get("value")
                  or (copy.get("contrast") or [""])[-1] or "").strip()
-    if accent and ty0 + bh + 18 + 60 < note_h - 18:
-        ban.ink(note, (tx0, ty0 + bh + 18), accent[:26], max(size // 2, 40), ban.RED,
+    if accent and ty0 + bh + 18 + 56 < note_h - 16:
+        ban.ink(note, (tx0, ty0 + bh + 18), accent[:24], max(size // 2, 40), ban.RED,
                 underline=True, rng=rng)
-    ncx, ncy = ((360 if left_note else W - 360) if placed else W // 2), H // 2 + 20
+    ncx = (360 if left_note else W - 360) if filled else W // 2
+    ncy = H // 2 + 20
     ban.put(base, note, ncx, ncy, 0.0)
     ban.tape(base, ncx - note_w * 0.30, ncy - note_h * 0.5, rng.uniform(-10, -4), seed=seed + 3)
     ban.tape(base, ncx + note_w * 0.30, ncy - note_h * 0.5, rng.uniform(4, 10), seed=seed + 4)
     bx, by = int(ncx - note_w / 2 + tx0), int(ncy - note_h / 2 + ty0)
     blocks = [TextBlock(lines, size, (bx, by, bx + bw, by + bh), ink_col, "main")]
 
-    # a sticky, a ring stain and extra tape fill the bench
-    contrast = copy.get("contrast") or []
-    word = str(contrast[0]) if contrast else ("note" if accent else "")
-    if word:
-        st = ban.sticky(word.upper()[:10], 220, 200, seed=seed + 5, size=46)
+    # a sticky (only for a real contrast word, never a filler), a ring stain and tape fill the bench
+    contrast = [w for w in (copy.get("contrast") or []) if str(w).strip()]
+    if contrast:
+        st = ban.sticky(str(contrast[0]).upper()[:10], 220, 200, seed=seed + 5, size=46)
         scx = 170 if left_note else W - 170
         ban.put(base, st, scx, H - 150, rng.uniform(-8, 8))
         ban.tape(base, scx, H - 245, rng.uniform(-10, 10), 90, 34, seed=seed + 6)
     ban.ring_stain(base, W * (0.80 if left_note else 0.20), H * 0.80, 54, seed=seed + 7)
 
-    # brand marker: the visor avatar + the hand-labelled channel name (no neon HUD here)
-    av = _avatar(b, 108)
-    if av is not None:
-        ax = W - 150 if left_note else 42
-        base.alpha_composite(av, (ax, 28))
-        if not left_note:  # label only under a left-side avatar, where it will not run off-frame
-            ban.ink(base, (ax, 148), str(b.get("name") or "").upper()[:16], 28, (210, 214, 224),
-                    rng=rng)
+    # with a photo hero, add the small brand visor in a corner; the photo-less layout already shows
+    # the big visor, so it needs no corner mark.
+    if images:
+        corner = _avatar(b, 108)
+        if corner is not None:
+            ax = W - 150 if left_note else 42
+            base.alpha_composite(corner, (ax, 28))
+            if not left_note:  # label only under a left-side avatar, where it will not run off-frame
+                ban.ink(base, (ax, 148), str(b.get("name") or "").upper()[:16], 28, (210, 214, 224),
+                        rng=rng)
 
     out = ban.finish(base, seed, vig=0.52, grain=5.0).convert("RGBA")
-    return Thumb("analog", out, blocks, images, lines, note="analog post-mortem")
+    return Thumb("analog", out, blocks, images, lines,
+                 note="analog photo" if images else "analog visor hero")
 
 
 # --------------------------------------------------------------------------- checks / output
