@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from src import theme
-from src.thumbs import H, W, _photographic, block_contrast, layout_analog
+from src.thumbs import H, W, _photographic, block_contrast, layout_analog, thumb_issues
 
 BRAND = {"name": "Psycho Astronaut", "colors": {}, "thumbnail": {"style": "analog"}}
 COPY = {"headline": ["Ground too flat", "by 2.2 micrometers"],
@@ -57,6 +57,15 @@ def test_photographic_rejects_flat_graphics(tmp_path: Path) -> None:
     arr = np.random.default_rng(1).integers(0, 255, (200, 200, 3)).astype("uint8")  # photo-like
     Image.fromarray(arr).save(pp := tmp_path / "photo.png")
     assert _photographic(pp)
+
+
+def test_thumb_issues_flags_illegible_thumbnails() -> None:
+    """A legibility self-diagnosis: a clean check is silent, a weak one names what is wrong."""
+    good = {"in_bounds": True, "tag_overlap": False, "min_font_px": 90, "min_contrast": 7.0}
+    assert thumb_issues(good) == []
+    bad = {"in_bounds": False, "tag_overlap": True, "min_font_px": 40, "min_contrast": 2.0}
+    issues = thumb_issues(bad)
+    assert len(issues) == 4 and any("contrast" in i for i in issues) and any("small" in i for i in issues)
 
 
 def test_analog_headline_stays_inside_the_frame() -> None:

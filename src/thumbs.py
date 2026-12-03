@@ -697,6 +697,23 @@ def check(img: Image.Image, blocks: list[TextBlock]) -> dict[str, Any]:
                        and min(cons, default=0) >= MIN_CONTRAST)}
 
 
+def thumb_issues(chk: dict[str, Any]) -> list[str]:
+    """Human-readable legibility problems from a ``check`` result (empty = the thumbnail is fine);
+    the build logs these so a weak thumbnail is flagged rather than shipped silently."""
+    out: list[str] = []
+    if not chk.get("in_bounds", True):
+        out.append("text outside the safe margin")
+    if chk.get("tag_overlap"):
+        out.append("brand tag overlaps the headline")
+    px = chk.get("min_font_px", 999)
+    if px < 64:
+        out.append(f"headline too small ({px}px, want >=64)")
+    con = chk.get("min_contrast", 99)
+    if con < MIN_CONTRAST:
+        out.append(f"low headline contrast ({con}, want >={MIN_CONTRAST})")
+    return out
+
+
 def save_jpeg_under(img: Image.Image, path: Path, max_bytes: int = MAX_BYTES) -> dict[str, int]:
     """Save ``img`` as JPG, lowering the quality until the file fits ``max_bytes``."""
     rgb = img.convert("RGB")
@@ -817,6 +834,11 @@ def build(ep: Path, out: Path, copy: dict[str, Any], b: dict[str, Any], n: int =
             blocks = thumb.blocks + ([tag] if tag else [])
         chk = check(thumb.image, blocks)
         name = f"thumb_{len(items) + 1}_{thumb.layout}.jpg"
+        chk["issues"] = thumb_issues(chk)
+        if chk["issues"]:
+            from rich.console import Console
+
+            Console().print(f"  [yellow]{name}: {'; '.join(chk['issues'])}[/]")
         saved = save_jpeg_under(thumb.image, out / name)
         items.append({"file": name, "layout": thumb.layout, "texts": thumb.texts,
                       "images": thumb.images, "note": thumb.note, "checks": chk, **saved})

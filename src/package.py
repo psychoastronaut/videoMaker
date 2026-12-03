@@ -1167,7 +1167,11 @@ def run(episode_id: str, work_dir: Path, thumbs_n: int | None = None, use_llm: b
             ranked.append(r)
     ranked.sort(key=lambda r: (-r["score"], r["chars"]))
     ranked = select_titles(ranked, max(int(pcfg.get("titles", 8)), 6))
-    tcopy["headline"] = strong_headline(tcopy.get("headline"), ranked, b)
+    head_in = tcopy.get("headline")
+    tcopy["headline"] = strong_headline(head_in, ranked, b)
+    headline_rescued = tcopy["headline"] != (head_in or [])
+    if headline_rescued:
+        console.print("  [dim]thumbnail headline was weak; borrowed the top title[/]")
     report = thumbs.build(ep, out, tcopy, b, n, cfg, use_siglip=use_siglip and bool(
         pcfg.get("siglip", True)))
     pairs = pair_titles(ranked, report["thumbnails"])
@@ -1218,9 +1222,11 @@ def run(episode_id: str, work_dir: Path, thumbs_n: int | None = None, use_llm: b
     (out / "titles.md").write_text(titles_md, encoding="utf-8")
     pack = render_pack(b, title, report, titles_md, desc, tags, comment, s)
     (out / "youtube_pack.md").write_text(pack, encoding="utf-8")
+    weak_thumbs = sum(1 for t in report["thumbnails"] if t.get("checks", {}).get("issues"))
     summary_info = {"thumbs": len(report["thumbnails"]), "titles": len(ranked),
                     "chapters": len(chapters), "llm": bool(llm), "language": lang,
-                    "brand": b.get("name")}
+                    "brand": b.get("name"), "headline_rescued": headline_rescued,
+                    "weak_thumbs": weak_thumbs}
     write_json(out / "package_report.json", {**summary_info, "titles_ranked": ranked,
                                               "pairs": pairs, "chapters": chapters})
     console.print(f"  package: {summary_info['thumbs']} thumbnails, {len(ranked)} titles, "
